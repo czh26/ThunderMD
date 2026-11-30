@@ -978,3 +978,28 @@ mode: block
 
 ---
 ~~~~
+
+## 怎么将 ThunderMD 设为默认 Markdown 编辑器？
+id: faq-default-editor
+keywords: 默认打开方式, 文件关联, 双击打开, 设为默认, 注册表, 取消关联, default, file association, md, faq
+mode: block
+note: 仅写入当前用户（HKCU）注册表，无需管理员权限；便携版移动目录后，下次启动会自动刷新程序路径。
+在「设置 → 文件关联」或「外观与编辑器设置（Ctrl+,）」中点击「设为默认 Markdown 编辑器」，系统会弹出 Windows「默认应用」设置页，选择 ThunderMD 即可双击打开 `.md`、`.markdown`、`.mdown`、`.mkd` 文件；不需要时可随时点击「取消关联」清理注册项。
+~~~~markdown
+支持关联的扩展名清单：
+- `.md`
+- `.markdown`
+- `.mdown`
+- `.mkd`
+~~~~
+
+## 怎么开启或关闭单窗口模式？
+id: faq-single-instance
+keywords: 单窗口模式, 单实例, 新标签, 多窗口, 双击打开, single instance, window, faq
+mode: block
+note: 已打开的文件不会重复加载，而是直接切换到对应标签；即使窗口处于最小化状态也会自动恢复并前置。
+ThunderMD 默认开启「单窗口模式（双击文件在已有窗口打开）」，同时选中多个文件打开也会汇总到同一窗口的不同标签中。如需恢复每次启动打开新窗口，可在「设置」菜单或「外观与编辑器设置（Ctrl+,）」中取消勾选该选项。
+~~~~markdown
+- **开启（默认）**：双击文件在已有窗口新建或激活标签
+- **关闭**：每次启动均打开独立新窗口
+~~~~

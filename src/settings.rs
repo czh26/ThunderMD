@@ -36,6 +36,10 @@ fn default_dark_theme() -> ThemeId {
     ThemeId::CarbonGold
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -68,6 +72,9 @@ pub struct Settings {
     pub front_matter: bool,
     /// 启动时恢复上次打开的文件标签
     pub restore_tabs: bool,
+    /// 单窗口模式：双击或命令行打开文件时复用已有窗口
+    #[serde(default = "default_true")]
+    pub single_instance: bool,
     pub session_paths: Vec<PathBuf>,
     pub session_active: usize,
     pub session_manual_open: bool,
@@ -118,6 +125,7 @@ impl Default for Settings {
             sup_sub: false,
             front_matter: true,
             restore_tabs: true,
+            single_instance: true,
             session_paths: Vec::new(),
             session_active: 0,
             session_manual_open: false,
@@ -290,6 +298,10 @@ mod tests {
         assert_eq!(empty.theme, ThemeId::ZenHorizon);
         assert_eq!(empty.light_theme, ThemeId::ZenHorizon);
         assert_eq!(empty.dark_theme, ThemeId::CarbonGold);
+        assert!(empty.single_instance);
+
+        let single_off: Settings = serde_json::from_str(r#"{ "single_instance": false }"#).unwrap();
+        assert!(!single_off.single_instance);
 
         let legacy_json = r#"{
             "mode": "Preview",

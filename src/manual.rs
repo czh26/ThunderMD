@@ -1314,7 +1314,7 @@ mod tests {
     fn manual_md_parses_completely_with_unique_ids_and_nonempty_fields() {
         let data = ManualData::parse(RAW_MANUAL).expect("manual.md 应能完整解析");
         assert_eq!(data.categories.len(), 16);
-        assert_eq!(data.entries.len(), 78);
+        assert_eq!(data.entries.len(), 80);
         let mut ids = HashSet::new();
         for e in &data.entries {
             assert!(!e.title.trim().is_empty());

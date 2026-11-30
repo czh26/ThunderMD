@@ -8,6 +8,7 @@ mod dialog;
 mod document;
 mod editor;
 mod export;
+mod file_assoc;
 mod find;
 mod fonts;
 mod highlight;
@@ -22,6 +23,7 @@ mod preview;
 mod settings;
 mod shortcuts_ui;
 mod sidebar;
+mod single_instance;
 mod stats;
 mod tabs;
 mod textproc;
@@ -56,8 +58,22 @@ fn main() -> eframe::Result {
         || winutil::app_env("ZOOM").is_some()
         || has_w
         || has_h;
+    let mut single_instance_host = None;
     if !is_automated {
         window_frame::migrate_legacy_storage_if_needed(APP_NAME, "MdPad");
+        if single_instance::load_startup_single_instance(APP_NAME) {
+            let cli_args: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(std::path::PathBuf::from).collect();
+            match single_instance::acquire_or_forward(&cli_args) {
+                single_instance::StartupDecision::Primary(host) => {
+                    single_instance_host = Some(host);
+                }
+                single_instance::StartupDecision::ForwardedAndExit => {
+                    return Ok(());
+                }
+                single_instance::StartupDecision::ProceedStandalone => {}
+            }
+        }
+        file_assoc::refresh_exe_path_if_registered();
     }
     let use_system_titlebar = window_frame::load_startup_use_system_titlebar(APP_NAME);
     let options = eframe::NativeOptions {
@@ -76,7 +92,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(MdApp::new(cc, use_system_titlebar)))),
+        Box::new(move |cc| Ok(Box::new(MdApp::new(cc, use_system_titlebar, single_instance_host)))),
     )
 }
 

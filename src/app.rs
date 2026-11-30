@@ -4,6 +4,7 @@ use crate::commands::Command;
 use crate::dialog;
 use crate::document::{Document, ParseConfig};
 use crate::editor::{self, EditorConfig};
+use crate::file_assoc::{self, AssocStatus};
 use crate::find::{self, FindAction};
 use crate::fonts::{self, FontCatalog, FontChoice};
 use crate::keymap::Keymap;
@@ -12,6 +13,7 @@ use crate::markdown::{bold_family, ParseOptions};
 use crate::preview::PreviewOptions;
 use crate::settings::{RecentFile, Settings, SidebarTab, ViewMode};
 use crate::sidebar::{SidebarAction, SidebarState};
+use crate::single_instance::{self, SingleInstanceHost};
 use crate::stats::{self, StatsOptions};
 use crate::tabs::{self, TabAction};
 use crate::theme::{
@@ -31,7 +33,7 @@ use eframe::egui::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const APP_NAME: &str = "ThunderMD";
 
@@ -101,6 +103,11 @@ pub struct MdApp {
     use_system_titlebar_active: bool,
     dwm_rounded: bool,
     dwm_checked: bool,
+    hwnd_raw: Option<isize>,
+    single_instance: Option<SingleInstanceHost>,
+    file_assoc_status: AssocStatus,
+    was_focused: bool,
+    notice: Option<(String, Instant)>,
     test_hover_btn: Option<WindowControlBtn>,
     test_unfocused: bool,
     shot: Option<ShotRunner>,
@@ -108,7 +115,11 @@ pub struct MdApp {
 }
 
 impl MdApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, use_system_titlebar: bool) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        use_system_titlebar: bool,
+        single_instance: Option<SingleInstanceHost>,
+    ) -> Self {
         let shot_path = winutil::app_env_os("SCREENSHOT").map(PathBuf::from);
         let bench_typing = winutil::app_env("BENCH").as_deref() == Some("typing");
         let is_test = shot_path.is_some() || bench_typing;
@@ -163,6 +174,18 @@ impl MdApp {
         cc.egui_ctx.set_zoom_factor(settings.ui_zoom);
 
         let keymap = Keymap::from_overrides(&settings.keybindings);
+        let hwnd_raw = winutil::extract_hwnd(cc);
+        if let Some(host) = &single_instance {
+            host.attach_context(cc.egui_ctx.clone());
+            if let Some(hwnd) = hwnd_raw {
+                host.set_hwnd(hwnd);
+            }
+        }
+        let file_assoc_status = if is_test {
+            AssocStatus::NotRegistered
+        } else {
+            file_assoc::query_status()
+        };
         let dwm_rounded = if use_system_titlebar { true } else { winutil::try_enable_rounded_corners(cc) };
         let test_hover_btn = winutil::app_env("TEST_HOVER").and_then(|s| WindowControlBtn::from_env_str(&s));
         let test_unfocused = winutil::app_env("TEST_UNFOCUSED").as_deref() == Some("1");
@@ -206,6 +229,11 @@ impl MdApp {
             use_system_titlebar_active: use_system_titlebar,
             dwm_rounded,
             dwm_checked: false,
+            hwnd_raw,
+            single_instance,
+            file_assoc_status,
+            was_focused: false,
+            notice: None,
             test_hover_btn,
             test_unfocused,
             shot,
@@ -324,6 +352,82 @@ impl MdApp {
     fn ensure_font_scan(&mut self, ctx: &egui::Context) {
         if self.font_catalog.is_none() && self.font_scan_rx.is_none() {
             self.font_scan_rx = Some(fonts::start_scan(ctx.clone()));
+        }
+    }
+
+    fn show_notice(&mut self, msg: impl Into<String>) {
+        self.notice = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
+    }
+
+    fn refresh_file_assoc_status(&mut self) {
+        self.file_assoc_status = file_assoc::query_status();
+    }
+
+    fn set_default_markdown_editor(&mut self) {
+        if let Err(e) = file_assoc::register_file_association() {
+            self.error = Some(e);
+            return;
+        }
+        self.refresh_file_assoc_status();
+        if let Err(e) = file_assoc::prompt_user_choose_default() {
+            self.error = Some(e);
+            return;
+        }
+        self.show_notice("已写入文件关联，请在系统设置中选择 ThunderMD");
+    }
+
+    fn unregister_file_association(&mut self) {
+        if let Err(e) = file_assoc::unregister_file_association() {
+            self.error = Some(e);
+            return;
+        }
+        self.refresh_file_assoc_status();
+        self.show_notice("已取消 ThunderMD 文件关联");
+    }
+
+    fn on_single_instance_toggled(&mut self, ctx: &egui::Context) {
+        single_instance::save_startup_single_instance(APP_NAME, self.settings.single_instance);
+        if self.settings.single_instance && self.single_instance.is_none() && self.shot.is_none() && self.bench.is_none() {
+            self.single_instance = single_instance::try_claim_host_runtime(ctx.clone(), self.hwnd_raw);
+        }
+    }
+
+    fn notice_banner_ui(&mut self, ctx: &egui::Context) {
+        if self.jobs.has_banner() {
+            return;
+        }
+        let Some((msg, deadline)) = self.notice.clone() else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            self.notice = None;
+            return;
+        }
+        ctx.request_repaint_after(deadline.saturating_duration_since(now));
+        let spec = theme::current(ctx);
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::unique("thundermd_notice_banner"))
+            .anchor(Align2::RIGHT_BOTTOM, [-14.0, -(STATUS_BAR_H + 10.0)])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(spec.popup_bg)
+                    .stroke(Stroke::new(1.0, spec.border))
+                    .shadow(spec.popup_shadow)
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("✓ {msg}")).strong().color(spec.semantic.success));
+                            if ui.small_button("×").on_hover_text("关闭提示").clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    });
+            });
+        if dismiss {
+            self.notice = None;
         }
     }
 
@@ -894,7 +998,9 @@ impl MdApp {
             Command::OpenSettings => {
                 self.settings_open = true;
                 self.ensure_font_scan(ctx);
+                self.refresh_file_assoc_status();
             }
+            Command::SetDefaultEditor => self.set_default_markdown_editor(),
             Command::CopyAsMarkdown => {
                 let doc = self.doc();
                 let md = editor::selected_text(ctx, doc).unwrap_or_else(|| doc.text.clone());
@@ -1294,6 +1400,32 @@ impl MdApp {
                             egui::Checkbox::new(&mut self.settings.auto_pair_in_code, "代码块内也自动补全"),
                         );
                         ui.checkbox(&mut self.settings.restore_tabs, "启动时恢复上次打开的标签");
+                        if ui
+                            .checkbox(&mut self.settings.single_instance, "单窗口模式（双击文件在已有窗口打开）")
+                            .changed()
+                        {
+                            self.on_single_instance_toggled(&ctx);
+                        }
+                        ui.separator();
+                        ui.label(egui::RichText::new("文件关联").strong());
+                        let status = self.file_assoc_status;
+                        let status_color = match status {
+                            AssocStatus::IsDefault => spec.semantic.success,
+                            AssocStatus::RegisteredPendingDefault => spec.semantic.warn,
+                            AssocStatus::NotRegistered => spec.muted_fg,
+                        };
+                        ui.horizontal(|ui| {
+                            if ui.button("设为默认 Markdown 编辑器").clicked() {
+                                pending_cmd = Some(Command::SetDefaultEditor);
+                                ui.close();
+                            }
+                            ui.label(egui::RichText::new(status.label()).size(11.5).color(status_color));
+                        });
+                        let is_reg = status != AssocStatus::NotRegistered;
+                        if ui.add_enabled(is_reg, egui::Button::new("取消关联")).clicked() {
+                            self.unregister_file_association();
+                            ui.close();
+                        }
                     });
 
                 ui.menu_button("帮助", |ui| {
@@ -2103,6 +2235,9 @@ impl MdApp {
         let mut open_shortcuts = false;
         let mut theme_to_apply: Option<ThemeId> = None;
         let mut zoom_to_apply: Option<f32> = None;
+        let mut single_instance_changed = false;
+        let mut set_default_clicked = false;
+        let mut unregister_clicked = false;
         let prev_sys_titlebar = self.settings.use_system_titlebar;
         let demo_scroll = self.demo_settings_scroll_frames > 0;
         if self.demo_settings_scroll_frames > 0 {
@@ -2427,6 +2562,20 @@ impl MdApp {
                                     None,
                                     |_| {},
                                 );
+                                if dialog::setting_toggle_row(
+                                    ui,
+                                    "toggle_single_instance",
+                                    "单窗口模式（双击文件在已有窗口打开）",
+                                    &mut self.settings.single_instance,
+                                    true,
+                                    0,
+                                    Some("开启后双击或从命令行打开文件会在当前窗口新建标签；关闭则每次打开新窗口"),
+                                    |_| {},
+                                )
+                                .changed()
+                                {
+                                    single_instance_changed = true;
+                                }
                             });
 
                             // 5. 字数统计
@@ -2452,6 +2601,30 @@ impl MdApp {
                                     None,
                                     |_| {},
                                 );
+                            });
+
+                            // 6. 文件关联
+                            dialog::section_card(ui, "文件关联", Some(".md / .markdown / .mdown / .mkd"), |ui| {
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                let status = self.file_assoc_status;
+                                let status_color = match status {
+                                    AssocStatus::IsDefault => spec.semantic.success,
+                                    AssocStatus::RegisteredPendingDefault => spec.semantic.warn,
+                                    AssocStatus::NotRegistered => spec.muted_fg,
+                                };
+                                dialog::setting_row(ui, "当前状态", |ui| {
+                                    dialog::pill(ui, status.label(), status_color);
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.add_space(6.0);
+                                    if dialog::primary_button(ui, "设为默认 Markdown 编辑器").clicked() {
+                                        set_default_clicked = true;
+                                    }
+                                    let is_reg = status != AssocStatus::NotRegistered;
+                                    if dialog::secondary_button_enabled(ui, "取消关联", is_reg).clicked() {
+                                        unregister_clicked = true;
+                                    }
+                                });
                             });
                         });
                     if demo_scroll {
@@ -2483,6 +2656,15 @@ impl MdApp {
         }
         if self.settings.use_system_titlebar != prev_sys_titlebar {
             window_frame::save_startup_use_system_titlebar(APP_NAME, self.settings.use_system_titlebar);
+        }
+        if single_instance_changed {
+            self.on_single_instance_toggled(ctx);
+        }
+        if set_default_clicked {
+            self.set_default_markdown_editor();
+        }
+        if unregister_clicked {
+            self.unregister_file_association();
         }
         if open_shortcuts {
             self.shortcuts_ui.open = true;
@@ -2828,12 +3010,45 @@ impl eframe::App for MdApp {
         let cpu_start = self.bench_pre_frame();
         if !self.dwm_checked {
             self.dwm_checked = true;
+            if self.hwnd_raw.is_none() {
+                self.hwnd_raw = winutil::extract_hwnd(frame);
+            }
+            if let Some(host) = &self.single_instance
+                && let Some(hwnd) = self.hwnd_raw
+            {
+                host.set_hwnd(hwnd);
+            }
             if !self.use_system_titlebar_active && !self.dwm_rounded {
                 self.dwm_rounded = winutil::try_enable_rounded_corners(frame);
             }
         }
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
+
+        // 接收次实例通过命名管道发来的打开文件请求，并恢复/前置主窗口
+        let mut ipc_batches = Vec::new();
+        if let Some(host) = &self.single_instance {
+            while let Ok(paths) = host.try_recv() {
+                ipc_batches.push(paths);
+            }
+        }
+        if !ipc_batches.is_empty() {
+            for paths in ipc_batches {
+                for p in paths {
+                    self.open_file(p);
+                }
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            winutil::bring_window_to_front(frame);
+        }
+
+        // 从系统默认应用设置页切回时刷新文件关联状态
+        let cur_focused = ctx.input(|i| i.focused);
+        if cur_focused && !self.was_focused && self.shot.is_none() && self.bench.is_none() {
+            self.refresh_file_assoc_status();
+        }
+        self.was_focused = cur_focused;
 
         if let Some(rx) = &self.font_scan_rx
             && let Ok(cat) = rx.try_recv()
@@ -3078,6 +3293,7 @@ impl eframe::App for MdApp {
             });
 
         self.jobs.floating_banner_ui(ctx);
+        self.notice_banner_ui(ctx);
         self.confirm_dialog(ctx);
         self.error_dialog(ctx);
         self.export_dialog_window(ctx);
@@ -3111,6 +3327,7 @@ impl eframe::App for MdApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if self.shot.is_none() && self.bench.is_none() {
             window_frame::save_startup_use_system_titlebar(APP_NAME, self.settings.use_system_titlebar);
+            single_instance::save_startup_single_instance(APP_NAME, self.settings.single_instance);
             self.settings.keybindings = self.keymap.to_overrides();
             if self.settings.restore_tabs {
                 let mut paths = Vec::new();

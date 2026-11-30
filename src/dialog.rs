@@ -442,28 +442,43 @@ pub fn primary_color_button(ui: &mut egui::Ui, label: &str, fill: Color32, fg: C
 
 /// 次要按钮：透明底 + `1px border` 描边，悬停时填充 `hover_bg`，圆角 6。
 pub fn secondary_button(ui: &mut egui::Ui, label: &str) -> Response {
+    secondary_button_enabled(ui, label, true)
+}
+
+/// 支持禁用态的次要按钮。
+pub fn secondary_button_enabled(ui: &mut egui::Ui, label: &str, enabled: bool) -> Response {
     let spec = theme::current(ui.ctx());
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(13.0), spec.text_fg));
+    let base_fg = if enabled { spec.text_fg } else { spec.disabled_fg };
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(13.0), base_fg));
     let desired = vec2((galley.size().x + 24.0).max(68.0), 30.0);
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-    if resp.hovered() {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+    if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let bg = if resp.is_pointer_button_down_on() {
+    let bg = if !enabled {
+        Color32::TRANSPARENT
+    } else if resp.is_pointer_button_down_on() {
         spec.active_bg
     } else if resp.hovered() {
         spec.hover_bg
     } else {
         Color32::TRANSPARENT
     };
-    let stroke_col = if resp.hovered() { spec.accent.gamma_multiply(0.65) } else { spec.border };
+    let stroke_col = if !enabled {
+        spec.disabled_fg.gamma_multiply(0.45)
+    } else if resp.hovered() {
+        spec.accent.gamma_multiply(0.65)
+    } else {
+        spec.border
+    };
     ui.painter().rect_filled(rect, 6.0, bg);
     ui.painter()
         .rect_stroke(rect, 6.0, Stroke::new(1.0, stroke_col), StrokeKind::Inside);
     ui.painter().galley(
         pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5),
         galley,
-        if resp.hovered() { spec.strong_fg } else { spec.text_fg },
+        if enabled && resp.hovered() { spec.strong_fg } else { base_fg },
     );
     resp
 }

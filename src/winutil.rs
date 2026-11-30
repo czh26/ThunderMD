@@ -17,8 +17,7 @@ pub fn clean_path(path: &Path) -> PathBuf {
     }
 }
 
-#[allow(dead_code)]
-fn to_wide_nul(s: &str) -> Vec<u16> {
+pub(crate) fn to_wide_nul(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -31,7 +30,6 @@ pub fn reveal_in_explorer(path: &Path) {
 }
 
 /// 使用系统默认程序打开文件、目录或 URL。
-#[allow(dead_code)]
 pub fn open_default(target: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -82,17 +80,13 @@ pub fn move_to_trash(path: &Path) -> Result<(), String> {
 
 /// 在 Windows 11 上通过 DWM 属性恢复无边框窗口圆角与系统阴影；在 Windows 10 或不支持环境返回 `false`。
 pub fn try_enable_rounded_corners(wh: &impl raw_window_handle::HasWindowHandle) -> bool {
-    use raw_window_handle::RawWindowHandle;
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 
-    let Ok(handle) = wh.window_handle() else {
+    let Some(hwnd_raw) = extract_hwnd(wh) else {
         return false;
     };
-    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-        return false;
-    };
-    let hwnd = win32.hwnd.get() as HWND;
+    let hwnd = hwnd_raw as HWND;
     let pref = DWMWCP_ROUND;
     let hr = unsafe {
         DwmSetWindowAttribute(
@@ -103,6 +97,62 @@ pub fn try_enable_rounded_corners(wh: &impl raw_window_handle::HasWindowHandle) 
         )
     };
     hr == 0
+}
+
+/// 从 `HasWindowHandle` 提取 Win32 原生窗口句柄 `HWND`。
+pub fn extract_hwnd(wh: &impl raw_window_handle::HasWindowHandle) -> Option<isize> {
+    use raw_window_handle::RawWindowHandle;
+
+    let Ok(handle) = wh.window_handle() else {
+        return None;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return None;
+    };
+    Some(win32.hwnd.get())
+}
+
+/// 从任意线程异步恢复最小化窗口并尝试将其带到前台。
+pub fn restore_and_focus_hwnd(hwnd_raw: isize) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindowAsync, SW_RESTORE,
+    };
+
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = hwnd_raw as HWND;
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd);
+        BringWindowToTop(hwnd);
+    }
+}
+
+/// 在 UI 线程中恢复最小化窗口并激活到前台。
+pub fn bring_window_to_front(wh: &impl raw_window_handle::HasWindowHandle) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    let Some(hwnd_raw) = extract_hwnd(wh) else {
+        return;
+    };
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = hwnd_raw as HWND;
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+    }
 }
 
 /// 读取环境变量（优先 `THUNDERMD_<suffix>`，兼容回退旧前缀 `MDPAD_<suffix>`）。
