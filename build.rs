@@ -4,7 +4,9 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico")
             .set("ProductName", "ThunderMD")
-            .set("FileDescription", "ThunderMD");
+            .set("FileDescription", "ThunderMD")
+            .set("OriginalFilename", "ThunderMd.exe")
+            .set("InternalName", "ThunderMd");
         res.compile().expect("failed to compile Windows icon resources");
     }
 }

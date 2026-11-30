@@ -22,14 +22,14 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 
 ## 📦 下载使用（免安装绿色版）
 
-前往 [GitHub Releases](https://github.com/czh26/ThunderMD/releases) 页面下载最新版本的 `ThunderMD-v*-windows-x86_64.zip` 压缩包，解压到任意目录后直接双击 `thundermd.exe` 即可运行：
+前往 [GitHub Releases](https://github.com/czh26/ThunderMD/releases) 页面下载最新版本的 `ThunderMD-v*-windows-x86_64.zip` 压缩包，解压到任意目录后直接双击 `ThunderMd.exe` 即可运行：
 
 - **运行环境**：Windows 10 / Windows 11（64 位 `x86_64`）
 - **免安装零依赖**：程序已静态链接 MSVC / VC++ 运行库，无需安装 Visual C++ Redistributable 或任何额外组件
 - **完整性校验（可选）**：Release 附件中同时提供同名 `.zip.sha256` 校验文件，可在 PowerShell 中运行 `Get-FileHash .\ThunderMD-v0.1.0-windows-x86_64.zip -Algorithm SHA256` 核对
 
 > [!NOTE]
-> **Windows SmartScreen 首次运行提示**：由于个人开源项目暂未附加商业代码签名证书，首次运行 `thundermd.exe` 时若遇系统弹出「Windows 已保护你的电脑」拦截提示，请点击 **「更多信息」** → **「仍要运行」** 即可正常启动。
+> **Windows SmartScreen 首次运行提示**：由于个人开源项目暂未附加商业代码签名证书，首次运行 `ThunderMd.exe` 时若遇系统弹出「Windows 已保护你的电脑」拦截提示，请点击 **「更多信息」** → **「仍要运行」** 即可正常启动。
 
 ## 🚀 功能特性
 
@@ -54,7 +54,7 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
   - 📁 **文件树**：打开文件夹作为工作区，懒加载目录、自然排序（`2.md` < `10.md`），支持新建文件 / 文件夹、行内重命名、移入回收站，并监听文件变化；
   - 📰 **文章列表**：后台扫描工作区内的 Markdown 文件，提取标题（Front Matter `title` → 首个 H1 → 文件名）与摘要；
   - 🧭 **大纲**：由当前文档标题生成，支持折叠与当前章节高亮，点击跳转。
-- 支持将文件拖入窗口打开，也支持通过命令行参数打开：`thundermd.exe a.md b.md`。
+- 支持将文件拖入窗口打开，也支持通过命令行参数打开：`ThunderMd.exe a.md b.md`。
 - **单窗口模式（默认开启）**：已有窗口运行时，双击 `.md` 文件或从命令行再次启动会自动在当前窗口以新标签打开并前置恢复窗口（已打开的文件直接切换到对应标签）；也可在设置中关闭以恢复每次新开窗口。
 
 ### 语法支持
@@ -167,7 +167,7 @@ cargo run -- path\to\note.md
 cargo build --release
 ```
 
-发布版产物位于 `target\release\thundermd.exe`。构建脚本 `build.rs` 会将 `assets/icon.ico` 及产品名称写入 exe 资源。
+发布版产物位于 `target\release\ThunderMd.exe`。构建脚本 `build.rs` 会将 `assets/icon.ico` 及产品名称写入 exe 资源。
 
 ### 运行测试
 

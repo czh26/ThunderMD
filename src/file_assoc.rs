@@ -1,5 +1,5 @@
 //! Windows HKCU 文件关联管理（无需管理员权限）：
-//! - 写入 `ThunderMD.Markdown` ProgID、`Applications\thundermd.exe` 与 `Capabilities`；
+//! - 写入 `ThunderMD.Markdown` ProgID、`Applications\ThunderMd.exe` 与 `Capabilities`；
 //! - 仅在各扩展名已有默认值为空时写入默认 ProgID，绝不触碰受系统保护的 `UserChoice`；
 //! - 启动时自动修复便携版移动后的 exe 路径。
 
@@ -18,7 +18,7 @@ pub const APP_REG_NAME: &str = "ThunderMD";
 pub const EXTENSIONS: &[&str] = &[".md", ".markdown", ".mdown", ".mkd"];
 
 const PROG_ID_KEY: &str = r"Software\Classes\ThunderMD.Markdown";
-const APP_EXE_KEY: &str = r"Software\Classes\Applications\thundermd.exe";
+const APP_EXE_KEY: &str = r"Software\Classes\Applications\ThunderMd.exe";
 const VENDOR_KEY: &str = r"Software\ThunderMD";
 const CAPABILITIES_SUBKEY: &str = r"Software\ThunderMD\Capabilities";
 const REGISTERED_APPS_KEY: &str = r"Software\RegisteredApplications";
@@ -222,7 +222,7 @@ fn write_prog_id_and_app_paths(exe_path: &str) -> Result<(), String> {
     let prog_cmd = reg_create_key(&format!(r"{PROG_ID_KEY}\shell\open\command"))?;
     reg_set_sz(&prog_cmd, None, &cmd_val)?;
 
-    // 2. HKCU\Software\Classes\Applications\thundermd.exe
+    // 2. HKCU\Software\Classes\Applications\ThunderMd.exe
     let app_key = reg_create_key(APP_EXE_KEY)?;
     reg_set_sz(&app_key, Some("FriendlyAppName"), APP_REG_NAME)?;
 
@@ -361,23 +361,23 @@ mod tests {
 
     #[test]
     fn command_and_icon_formatting_quotes_paths_with_spaces() {
-        let exe = r"C:\Program Files\ThunderMD\thundermd.exe";
+        let exe = r"C:\Program Files\ThunderMD\ThunderMd.exe";
         assert_eq!(
             format_open_command(exe),
-            r#""C:\Program Files\ThunderMD\thundermd.exe" "%1""#
+            r#""C:\Program Files\ThunderMD\ThunderMd.exe" "%1""#
         );
-        assert_eq!(format_default_icon(exe), r#""C:\Program Files\ThunderMD\thundermd.exe",0"#);
+        assert_eq!(format_default_icon(exe), r#""C:\Program Files\ThunderMD\ThunderMd.exe",0"#);
     }
 
     #[test]
     fn command_refresh_check_handles_case_and_moved_exe() {
-        let expected = format_open_command(r"D:\Portable\ThunderMD\thundermd.exe");
+        let expected = format_open_command(r"D:\Portable\ThunderMD\ThunderMd.exe");
         assert!(!needs_command_refresh(
             Some(r#""d:\portable\thundermd\thundermd.exe" "%1""#),
             &expected
         ));
         assert!(needs_command_refresh(
-            Some(r#""C:\OldDir\thundermd.exe" "%1""#),
+            Some(r#""C:\OldDir\ThunderMd.exe" "%1""#),
             &expected
         ));
         assert!(needs_command_refresh(None, &expected));

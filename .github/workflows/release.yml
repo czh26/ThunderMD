@@ -62,10 +62,10 @@ jobs:
           if (Test-Path $vswhere) {
             $dumpbin = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
             if ($dumpbin) {
-              $deps = & $dumpbin /dependents target/release/thundermd.exe | Out-String
+              $deps = & $dumpbin /dependents target/release/ThunderMd.exe | Out-String
               Write-Host $deps
               if ($deps -match '(?i)vcruntime140|msvcp140|api-ms-win-crt-') {
-                Write-Error "Unexpected dynamic VC++ runtime dependency found in thundermd.exe!"
+                Write-Error "Unexpected dynamic VC++ runtime dependency found in ThunderMd.exe!"
                 exit 1
               }
             }
@@ -86,7 +86,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
 
-          Copy-Item -Path target/release/thundermd.exe -Destination dist/stage/thundermd.exe
+          Copy-Item -Path target/release/ThunderMd.exe -Destination dist/stage/ThunderMd.exe
           Copy-Item -Path README.md -Destination dist/stage/README.md
           Copy-Item -Path LICENSE -Destination dist/stage/LICENSE
 
@@ -124,7 +124,7 @@ jobs:
           ## 💻 运行环境要求
 
           - **操作系统**：Windows 10 / Windows 11（64 位 `x86_64`）
-          - **运行库依赖**：无（已静态链接 MSVC 运行库，无需安装 VC++ Redistributable，解压 `.zip` 后双击 `thundermd.exe` 即可运行）
+          - **运行库依赖**：无（已静态链接 MSVC 运行库，无需安装 VC++ Redistributable，解压 `.zip` 后双击 `ThunderMd.exe` 即可运行）
 
           ## 🔒 SHA256 校验值
 
@@ -139,7 +139,7 @@ jobs:
           ```
 
           > [!NOTE]
-          > **Windows SmartScreen 首次运行提示**：由于本程序暂未附加商业代码签名证书，首次运行 `thundermd.exe` 时若遇到 Windows SmartScreen 弹出「Windows 已保护你的电脑」拦截提示，请点击 **「更多信息」** → **「仍要运行」** 即可正常启动。
+          > **Windows SmartScreen 首次运行提示**：由于本程序暂未附加商业代码签名证书，首次运行 `ThunderMd.exe` 时若遇到 Windows SmartScreen 弹出「Windows 已保护你的电脑」拦截提示，请点击 **「更多信息」** → **「仍要运行」** 即可正常启动。
           '@
 
           $notes = $notesTemplate.Replace("__SHA256__", $hash).Replace("__ZIP_NAME__", $zipName)

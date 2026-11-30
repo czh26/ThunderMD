@@ -6,6 +6,10 @@ description = "极速 Markdown 编辑器（Rust + egui）"
 license = "MIT"
 repository = "https://github.com/czh26/ThunderMD"
 
+[[bin]]
+name = "ThunderMd"
+path = "src/main.rs"
+
 [dependencies]
 # 用 OpenGL(glow) 渲染：比 wgpu 启动更快、exe 更小
 eframe = { version = "0.37", default-features = false, features = ["glow", "clipboard", "default_fonts", "links", "persistence"] }
