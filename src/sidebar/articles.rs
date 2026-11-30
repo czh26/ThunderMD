@@ -131,8 +131,7 @@ fn read_article_head(path: &Path, root: &Path, modified: SystemTime) -> Option<A
     let file = File::open(path).ok()?;
     let mut buf = Vec::with_capacity(MAX_READ_BYTES as usize);
     file.take(MAX_READ_BYTES).read_to_end(&mut buf).ok()?;
-    let slice = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&buf);
-    let raw = String::from_utf8_lossy(slice);
+    let raw = crate::encoding::decode_text_preview(&buf);
     let (title, summary) = extract_title_and_summary(&raw, path);
     let rel_path = path
         .strip_prefix(root)

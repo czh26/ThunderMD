@@ -7,8 +7,10 @@ mod convert;
 mod dialog;
 mod document;
 mod editor;
+mod encoding;
 mod export;
 mod file_assoc;
+mod file_io;
 mod find;
 mod fonts;
 mod highlight;
@@ -74,6 +76,7 @@ fn main() -> eframe::Result {
             }
         }
         file_assoc::refresh_exe_path_if_registered();
+        file_io::cleanup_orphaned_temp_files();
     }
     let use_system_titlebar = window_frame::load_startup_use_system_titlebar(APP_NAME);
     let options = eframe::NativeOptions {

@@ -1,5 +1,6 @@
 //! 单文档状态与解析/统计缓存。
 
+use crate::encoding::{self, DecodedText, LineEnding, TextEncoding};
 use crate::find::FindState;
 use crate::highlight::Highlighter;
 use crate::markdown::{self, Doc, ParseOptions, Theme};
@@ -107,6 +108,9 @@ pub struct Document {
     pub base_dir_hint: Option<PathBuf>,
     pub title_hint: Option<String>,
     pub dirty: bool,
+    pub encoding: TextEncoding,
+    pub has_bom: bool,
+    pub line_ending: LineEnding,
     pub is_manual: bool,
     pub is_welcome: bool,
     pub version: u64,
@@ -135,6 +139,9 @@ impl Document {
             base_dir_hint: None,
             title_hint: None,
             dirty: false,
+            encoding: TextEncoding::Utf8,
+            has_bom: false,
+            line_ending: LineEnding::Lf,
             is_manual: false,
             is_welcome: false,
             version: 1,
@@ -176,13 +183,56 @@ impl Document {
         doc
     }
 
+    pub fn from_decoded(path: PathBuf, decoded: DecodedText) -> Self {
+        let mut doc = Self::new_empty();
+        doc.text = decoded.text;
+        doc.path = Some(path);
+        doc.encoding = decoded.encoding;
+        doc.has_bom = decoded.has_bom;
+        doc.line_ending = decoded.line_ending;
+        doc
+    }
+
     pub fn from_imported(title: String, text: String, base_dir: Option<PathBuf>) -> Self {
         let mut doc = Self::new_empty();
-        doc.text = text;
+        doc.text = encoding::normalize_line_endings(text);
         doc.base_dir_hint = base_dir;
         doc.title_hint = (!title.trim().is_empty()).then_some(title);
         doc.dirty = true;
         doc
+    }
+
+    #[allow(dead_code)]
+    pub fn encoding(&self) -> TextEncoding {
+        self.encoding
+    }
+
+    #[allow(dead_code)]
+    pub fn has_bom(&self) -> bool {
+        self.has_bom
+    }
+
+    #[allow(dead_code)]
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+
+    #[allow(dead_code)]
+    pub fn set_encoding(&mut self, encoding: TextEncoding, has_bom: bool) {
+        let has_bom = if encoding == TextEncoding::Gbk { false } else { has_bom };
+        if self.encoding != encoding || self.has_bom != has_bom {
+            self.encoding = encoding;
+            self.has_bom = has_bom;
+            self.dirty = true;
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_line_ending(&mut self, line_ending: LineEnding) {
+        if self.line_ending != line_ending {
+            self.line_ending = line_ending;
+            self.dirty = true;
+        }
     }
 
     pub fn bump_version(&mut self) {

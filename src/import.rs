@@ -12,16 +12,10 @@ pub struct ImportedDoc {
     pub base_dir: Option<PathBuf>,
 }
 
-/// 编码识别顺序：BOM → 前 1 KB `<meta charset>` → 合法 UTF-8 → GBK 回退。
+/// 编码识别顺序：BOM → 前 1 KB `<meta charset>` → 合法 UTF-8 → GB18030（兼容 GBK）回退。
 pub fn decode_html_bytes(bytes: &[u8]) -> String {
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(&bytes[3..]).into_owned();
-    }
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        return encoding_rs::UTF_16LE.decode_without_bom_handling(&bytes[2..]).0.into_owned();
-    }
-    if bytes.starts_with(&[0xFE, 0xFF]) {
-        return encoding_rs::UTF_16BE.decode_without_bom_handling(&bytes[2..]).0.into_owned();
+    if let Some((enc, rest)) = crate::encoding::detect_bom(bytes) {
+        return crate::encoding::decode_with_encoding_lossy(enc, rest);
     }
 
     let head_len = bytes.len().min(1024);
@@ -35,11 +29,7 @@ pub fn decode_html_bytes(bytes: &[u8]) -> String {
         return enc.decode_without_bom_handling(bytes).0.into_owned();
     }
 
-    if let Ok(utf8) = std::str::from_utf8(bytes) {
-        return utf8.to_owned();
-    }
-
-    encoding_rs::GBK.decode_without_bom_handling(bytes).0.into_owned()
+    crate::encoding::decode_without_bom_lossy(bytes)
 }
 
 pub fn import_html_file(path: &Path) -> Result<ImportedDoc, String> {
@@ -251,6 +241,30 @@ mod tests {
         // 3. 无 meta 的纯 GBK 回退
         let (raw_gbk, _, _) = encoding_rs::GBK.encode("<p>纯汉字回退</p>");
         assert_eq!(decode_html_bytes(&raw_gbk), "<p>纯汉字回退</p>");
+    }
+
+    #[test]
+    fn meta_gbk_without_bom_and_bom_overrides_conflicting_meta() {
+        // 无 BOM 时，仅靠 <meta charset="gbk"> 仍能正确解码（即使字节里包含 UTF-8 下非法的 GBK 双字节）。
+        let html_gbk = "<meta charset=\"gbk\"><p>中文测试：你好世界</p>";
+        let (gbk_bytes, _, _) = encoding_rs::GBK.encode(html_gbk);
+        assert_eq!(decode_html_bytes(&gbk_bytes), html_gbk);
+
+        // 同时存在 UTF-16 LE BOM 与冲突的 <meta charset="gbk"> 时，以 BOM 为准。
+        let html_u16 = "<meta charset=\"gbk\"><p>UTF16优先 ⚡</p>";
+        let mut utf16_le = vec![0xFF, 0xFE];
+        for u in html_u16.encode_utf16() {
+            utf16_le.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(decode_html_bytes(&utf16_le), html_u16);
+
+        // 同时存在 UTF-16 BE BOM 与冲突的 <meta charset="iso-8859-1"> 时，以 BOM 为准。
+        let html_u16be = "<meta charset=\"iso-8859-1\"><p>大端BOM优先</p>";
+        let mut utf16_be = vec![0xFE, 0xFF];
+        for u in html_u16be.encode_utf16() {
+            utf16_be.extend_from_slice(&u.to_be_bytes());
+        }
+        assert_eq!(decode_html_bytes(&utf16_be), html_u16be);
     }
 
     #[test]

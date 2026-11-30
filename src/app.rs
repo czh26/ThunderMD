@@ -4,7 +4,9 @@ use crate::commands::Command;
 use crate::dialog;
 use crate::document::{Document, ParseConfig};
 use crate::editor::{self, EditorConfig};
+use crate::encoding::{self, EncodeError, TextEncoding};
 use crate::file_assoc::{self, AssocStatus};
+use crate::file_io;
 use crate::find::{self, FindAction};
 use crate::fonts::{self, FontCatalog, FontChoice};
 use crate::keymap::Keymap;
@@ -31,6 +33,7 @@ use eframe::egui::{
     pos2, vec2, Align, Align2, CursorIcon, FontId, Frame, Margin, PointerButton, Popup, PopupCloseBehavior,
     PopupKind, Rect, RectAlign, Sense, SetOpenCommand, Stroke, StrokeKind, UiBuilder, ViewportCommand,
 };
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -42,6 +45,27 @@ enum ConfirmAction {
     CloseTab(u64),
     CloseBatch(Vec<u64>),
     Quit,
+}
+
+enum ReadDocError {
+    Io(String),
+    UnrecognizedEncoding(PathBuf),
+}
+
+#[derive(Clone)]
+enum AfterSaveAction {
+    None,
+    CloseTab(u64),
+    CloseBatch(Vec<u64>),
+    Quit(Vec<u64>),
+}
+
+#[derive(Clone)]
+struct PendingUtf8Save {
+    doc_uid: u64,
+    path: PathBuf,
+    encoding: TextEncoding,
+    after: AfterSaveAction,
 }
 
 struct ShotRunner {
@@ -81,6 +105,8 @@ pub struct MdApp {
     confirm: Option<ConfirmAction>,
     allow_close: bool,
     error: Option<String>,
+    pending_decode_fallback: VecDeque<PathBuf>,
+    pending_utf8_save: Option<PendingUtf8Save>,
     editor_rect: Rect,
     preview_rect: Rect,
     font_catalog: Option<FontCatalog>,
@@ -207,6 +233,8 @@ impl MdApp {
             confirm: None,
             allow_close: false,
             error: None,
+            pending_decode_fallback: VecDeque::new(),
+            pending_utf8_save: None,
             editor_rect: Rect::NOTHING,
             preview_rect: Rect::NOTHING,
             font_catalog: None,
@@ -433,11 +461,14 @@ impl MdApp {
 
     // ---------- 文件与标签操作 ----------
 
-    fn read_doc_from_disk(path: &Path) -> Result<Document, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("无法打开文件：{}\n{e}", path.display()))?;
-        let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-        let text = String::from_utf8_lossy(bytes).into_owned().replace("\r\n", "\n");
-        Ok(Document::from_file(winutil::clean_path(path), text))
+    fn read_doc_from_disk(path: &Path) -> Result<Document, ReadDocError> {
+        let bytes = std::fs::read(path)
+            .map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
+        let clean = winutil::clean_path(path);
+        match encoding::decode_text_bytes(&bytes) {
+            Ok(decoded) => Ok(Document::from_decoded(clean, decoded)),
+            Err(_) => Err(ReadDocError::UnrecognizedEncoding(clean)),
+        }
     }
 
     fn open_file_silent(&mut self, path: PathBuf) {
@@ -460,8 +491,37 @@ impl MdApp {
                 self.settings.record_recent_file(&clean);
                 self.push_or_activate_doc(doc);
             }
-            Err(msg) => self.error = Some(msg),
+            Err(ReadDocError::Io(msg)) => self.error = Some(msg),
+            Err(ReadDocError::UnrecognizedEncoding(p)) => {
+                if !self
+                    .pending_decode_fallback
+                    .iter()
+                    .any(|q| crate::sidebar::files::paths_eq(q, &p))
+                {
+                    self.pending_decode_fallback.push_back(p);
+                }
+            }
         }
+    }
+
+    fn open_file_lossy_utf8(&mut self, path: PathBuf) {
+        let clean = winutil::clean_path(&path);
+        if let Some(idx) = self.find_open_tab(&clean) {
+            self.active = idx;
+            self.settings.record_recent_file(&clean);
+            return;
+        }
+        let bytes = match std::fs::read(&clean) {
+            Ok(b) => b,
+            Err(e) => {
+                self.error = Some(format!("无法打开文件：{}\n{e}", clean.display()));
+                return;
+            }
+        };
+        let decoded = encoding::decode_lossy_utf8(&bytes);
+        let doc = Document::from_decoded(clean.clone(), decoded);
+        self.settings.record_recent_file(&clean);
+        self.push_or_activate_doc(doc);
     }
 
     fn find_open_tab(&self, clean: &Path) -> Option<usize> {
@@ -512,17 +572,25 @@ impl MdApp {
     }
 
     fn save_doc(&mut self, idx: usize) -> bool {
+        self.save_doc_with_continuation(idx, AfterSaveAction::None)
+    }
+
+    fn save_doc_with_continuation(&mut self, idx: usize, after: AfterSaveAction) -> bool {
         if self.docs.get(idx).is_none_or(|d| d.is_special()) {
             return false;
         }
         if let Some(path) = self.docs[idx].path.clone() {
-            self.write_doc(idx, path)
+            self.write_doc_with_continuation(idx, path, after)
         } else {
-            self.save_doc_as(idx)
+            self.save_doc_as_with_continuation(idx, after)
         }
     }
 
     fn save_doc_as(&mut self, idx: usize) -> bool {
+        self.save_doc_as_with_continuation(idx, AfterSaveAction::None)
+    }
+
+    fn save_doc_as_with_continuation(&mut self, idx: usize, after: AfterSaveAction) -> bool {
         if self.docs.get(idx).is_none_or(|d| d.is_special()) {
             return false;
         }
@@ -539,23 +607,50 @@ impl MdApp {
             .set_file_name(name)
             .save_file();
         match picked {
-            Some(p) => self.write_doc(idx, winutil::clean_path(&p)),
+            Some(p) => self.write_doc_with_continuation(idx, winutil::clean_path(&p), after),
             None => false,
         }
     }
 
     fn write_doc(&mut self, idx: usize, path: PathBuf) -> bool {
-        if let Some(old_base) = self.docs[idx].base_dir_hint.take()
-            && let Some(new_base) = path.parent()
-        {
-            let rebased = crate::import::rewrite_relative_image_paths(&self.docs[idx].text, &old_base, new_base);
-            if rebased != self.docs[idx].text {
-                self.docs[idx].text = rebased;
-                self.docs[idx].bump_version();
+        self.write_doc_with_continuation(idx, path, AfterSaveAction::None)
+    }
+
+    fn write_doc_with_continuation(&mut self, idx: usize, path: PathBuf, after: AfterSaveAction) -> bool {
+        let rebased = self.docs[idx]
+            .base_dir_hint
+            .as_deref()
+            .zip(path.parent())
+            .map(|(old_base, new_base)| crate::import::rewrite_relative_image_paths(&self.docs[idx].text, old_base, new_base));
+        let effective_text = rebased.as_deref().unwrap_or(&self.docs[idx].text);
+
+        let bytes = match encoding::encode_text_bytes(
+            effective_text,
+            self.docs[idx].encoding,
+            self.docs[idx].has_bom,
+            self.docs[idx].line_ending,
+        ) {
+            Ok(b) => b,
+            Err(EncodeError::Unmappable { encoding }) => {
+                self.pending_utf8_save = Some(PendingUtf8Save {
+                    doc_uid: self.docs[idx].uid,
+                    path,
+                    encoding,
+                    after,
+                });
+                return false;
             }
-        }
-        match std::fs::write(&path, self.docs[idx].text.as_bytes()) {
+        };
+
+        match file_io::atomic_write(&path, &bytes) {
             Ok(()) => {
+                self.docs[idx].base_dir_hint = None;
+                if let Some(new_text) = rebased
+                    && new_text != self.docs[idx].text
+                {
+                    self.docs[idx].text = new_text;
+                    self.docs[idx].bump_version();
+                }
                 self.settings.record_recent_file(&path);
                 self.docs[idx].path = Some(path);
                 self.docs[idx].title_hint = None;
@@ -1057,7 +1152,11 @@ impl MdApp {
         if self.shortcuts_ui.capture_input(ctx, &mut self.keymap) {
             return;
         }
-        let blocking_overlay = self.confirm.is_some() || self.error.is_some() || self.export_dialog_open;
+        let blocking_overlay = self.confirm.is_some()
+            || self.error.is_some()
+            || self.export_dialog_open
+            || !self.pending_decode_fallback.is_empty()
+            || self.pending_utf8_save.is_some();
         let mut has_conflict = self.shortcuts_ui.has_conflict();
         if dialog::handle_dialogs_escape(
             ctx,
@@ -1971,6 +2070,8 @@ impl MdApp {
             || self.confirm.is_some()
             || self.error.is_some()
             || self.export_dialog_open
+            || !self.pending_decode_fallback.is_empty()
+            || self.pending_utf8_save.is_some()
             || self.stats_popup_open;
         let cfg = ManualViewCfg {
             editor_font_size: self.settings.editor_font_size,
@@ -2073,7 +2174,7 @@ impl MdApp {
                 match choice {
                     Some(0) => {
                         self.confirm = None;
-                        if self.save_doc(idx)
+                        if self.save_doc_with_continuation(idx, AfterSaveAction::CloseTab(uid))
                             && let Some(cur) = self.idx_by_uid(uid)
                         {
                             self.force_close_idx(cur);
@@ -2122,16 +2223,7 @@ impl MdApp {
                 match choice {
                     Some(0) => {
                         self.confirm = None;
-                        for uid in uids {
-                            if let Some(idx) = self.idx_by_uid(uid) {
-                                if !self.save_doc(idx) {
-                                    return;
-                                }
-                                if let Some(cur) = self.idx_by_uid(uid) {
-                                    self.force_close_idx(cur);
-                                }
-                            }
-                        }
+                        self.save_and_close_batch(&uids);
                     }
                     Some(1) => {
                         self.confirm = None;
@@ -2182,15 +2274,8 @@ impl MdApp {
                 match choice {
                     Some(0) => {
                         self.confirm = None;
-                        for (uid, _) in dirty_list {
-                            if let Some(idx) = self.idx_by_uid(uid)
-                                && !self.save_doc(idx)
-                            {
-                                return;
-                            }
-                        }
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        let dirty_uids: Vec<u64> = dirty_list.into_iter().map(|(u, _)| u).collect();
+                        self.save_and_quit(ctx, &dirty_uids);
                     }
                     Some(1) => {
                         self.confirm = None;
@@ -2201,6 +2286,156 @@ impl MdApp {
                     None => {}
                 }
             }
+        }
+    }
+
+    fn save_and_close_batch(&mut self, uids: &[u64]) {
+        for (i, &uid) in uids.iter().enumerate() {
+            if let Some(idx) = self.idx_by_uid(uid) {
+                if !self.save_doc_with_continuation(idx, AfterSaveAction::CloseBatch(uids[i..].to_vec())) {
+                    return;
+                }
+                if let Some(cur) = self.idx_by_uid(uid) {
+                    self.force_close_idx(cur);
+                }
+            }
+        }
+    }
+
+    fn save_and_quit(&mut self, ctx: &egui::Context, dirty_uids: &[u64]) {
+        for (i, &uid) in dirty_uids.iter().enumerate() {
+            if let Some(idx) = self.idx_by_uid(uid)
+                && !self.save_doc_with_continuation(idx, AfterSaveAction::Quit(dirty_uids[i..].to_vec()))
+            {
+                return;
+            }
+        }
+        self.allow_close = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn decode_fallback_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.pending_decode_fallback.front().cloned() else {
+            return;
+        };
+        let spec = theme::current(ctx);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let mut choice = None;
+        egui::Window::new("无法识别文件编码")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("文件「{name}」既不是合法的 UTF-8 / UTF-16，也不是可识别的 GBK 文本。"));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(path.display().to_string())
+                        .small()
+                        .color(spec.muted_fg),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("若强行按 UTF-8 打开，内容可能出现乱码；之后保存将覆盖原文件。")
+                        .color(spec.semantic.warn),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("按 UTF-8 打开（可能乱码，保存会损坏原文件）").clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("取消").clicked() {
+                        choice = Some(1);
+                    }
+                });
+            });
+        if let Some(c) = choice {
+            self.pending_decode_fallback.pop_front();
+            if c == 0 {
+                self.open_file_lossy_utf8(path);
+            }
+        }
+    }
+
+    fn utf8_save_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_utf8_save.clone() else {
+            return;
+        };
+        let Some(idx) = self.idx_by_uid(pending.doc_uid) else {
+            self.pending_utf8_save = None;
+            return;
+        };
+        let spec = theme::current(ctx);
+        let name = self.docs[idx].display_name();
+        let mut choice = None;
+        egui::Window::new("编码无法表示部分字符")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(400.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "文档「{name}」当前使用 {} 编码，其中包含该编码无法表示的字符（例如生僻字或 Emoji）。",
+                    pending.encoding.label()
+                ));
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("为避免静默丢失字符，请确认是否将文档转为 UTF-8 后再保存。")
+                        .color(spec.semantic.warn),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("转为 UTF-8 保存").clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("取消").clicked() {
+                        choice = Some(1);
+                    }
+                });
+            });
+        match choice {
+            Some(0) => {
+                self.pending_utf8_save = None;
+                let prev_encoding = self.docs[idx].encoding;
+                let prev_bom = self.docs[idx].has_bom;
+                self.docs[idx].encoding = TextEncoding::Utf8;
+                self.docs[idx].has_bom = false;
+                if self.write_doc(idx, pending.path) {
+                    match pending.after {
+                        AfterSaveAction::None => {}
+                        AfterSaveAction::CloseTab(uid) => {
+                            if let Some(cur) = self.idx_by_uid(uid) {
+                                self.force_close_idx(cur);
+                            }
+                        }
+                        AfterSaveAction::CloseBatch(uids) => {
+                            if let Some((&first, rest)) = uids.split_first() {
+                                if let Some(cur) = self.idx_by_uid(first) {
+                                    self.force_close_idx(cur);
+                                }
+                                self.save_and_close_batch(rest);
+                            }
+                        }
+                        AfterSaveAction::Quit(uids) => {
+                            if let Some((_, rest)) = uids.split_first() {
+                                self.save_and_quit(ctx, rest);
+                            }
+                        }
+                    }
+                } else {
+                    self.docs[idx].encoding = prev_encoding;
+                    self.docs[idx].has_bom = prev_bom;
+                }
+            }
+            Some(_) => {
+                self.pending_utf8_save = None;
+            }
+            None => {}
         }
     }
 
@@ -3295,6 +3530,8 @@ impl eframe::App for MdApp {
         self.jobs.floating_banner_ui(ctx);
         self.notice_banner_ui(ctx);
         self.confirm_dialog(ctx);
+        self.decode_fallback_dialog(ctx);
+        self.utf8_save_dialog(ctx);
         self.error_dialog(ctx);
         self.export_dialog_window(ctx);
         dialog::paint_backdrop_and_sync_layers(ctx, self.settings_open, self.shortcuts_ui.open);
@@ -3347,5 +3584,62 @@ impl eframe::App for MdApp {
             }
             eframe::set_value(storage, eframe::APP_KEY, &self.settings);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encoding::LineEnding;
+
+    #[test]
+    fn disk_roundtrip_preserves_encoding_bom_and_line_ending() {
+        let dir = std::env::temp_dir().join(format!("thundermd_app_roundtrip_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let (gbk_crlf, _, _) = encoding_rs::GBK.encode("# 标题\r\n正文\r\n");
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice("# 标题\r\n正文\r\n".as_bytes());
+        let mut utf16_le = vec![0xFF, 0xFE];
+        for u in "# 标题 ⚡\r\n正文\r\n".encode_utf16() {
+            utf16_le.extend_from_slice(&u.to_le_bytes());
+        }
+        let mut utf16_be = vec![0xFE, 0xFF];
+        for u in "# 标题 ⚡\n正文\n".encode_utf16() {
+            utf16_be.extend_from_slice(&u.to_be_bytes());
+        }
+
+        let cases: &[(&str, &[u8], TextEncoding, bool, LineEnding)] = &[
+            ("gbk.md", &gbk_crlf, TextEncoding::Gbk, false, LineEnding::CrLf),
+            ("utf8_bom.md", &utf8_bom, TextEncoding::Utf8, true, LineEnding::CrLf),
+            ("utf8_lf.md", "# 标题\n正文\n".as_bytes(), TextEncoding::Utf8, false, LineEnding::Lf),
+            ("utf16_le.md", &utf16_le, TextEncoding::Utf16Le, true, LineEnding::CrLf),
+            ("utf16_be.md", &utf16_be, TextEncoding::Utf16Be, true, LineEnding::Lf),
+        ];
+
+        for &(name, raw, enc, bom, le) in cases {
+            let p = dir.join(name);
+            std::fs::write(&p, raw).unwrap();
+            let doc = match MdApp::read_doc_from_disk(&p) {
+                Ok(d) => d,
+                Err(_) => panic!("failed to decode {name}"),
+            };
+            assert_eq!(doc.encoding(), enc, "{name}");
+            assert_eq!(doc.has_bom(), bom, "{name}");
+            assert_eq!(doc.line_ending(), le, "{name}");
+            assert!(!doc.text.contains("\r\n"), "{name} internal text must use LF");
+
+            let out = encoding::encode_text_bytes(&doc.text, doc.encoding(), doc.has_bom(), doc.line_ending()).unwrap();
+            file_io::atomic_write(&p, &out).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), raw, "{name} bytes mismatch after save");
+        }
+
+        let new_doc = Document::new_empty();
+        assert_eq!(new_doc.encoding(), TextEncoding::Utf8);
+        assert!(!new_doc.has_bom());
+        assert_eq!(new_doc.line_ending(), LineEnding::Lf);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
