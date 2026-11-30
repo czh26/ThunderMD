@@ -36,6 +36,11 @@ mod winutil;
 
 use app::{APP_NAME, MdApp};
 use eframe::egui;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const CRASH_LOG_MAX_BYTES: usize = 1024 * 1024;
 
 fn load_app_icon() -> std::sync::Arc<egui::IconData> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
@@ -43,7 +48,112 @@ fn load_app_icon() -> std::sync::Arc<egui::IconData> {
     std::sync::Arc::new(icon)
 }
 
+fn crash_log_path() -> Option<PathBuf> {
+    eframe::storage_dir(APP_NAME)
+        .or_else(|| std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join(APP_NAME)))
+        .map(|d| d.join("crash.log"))
+}
+
+fn format_utc_timestamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3_600;
+    let min = (sod % 3_600) / 60;
+    let sec = sod % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+fn format_crash_entry(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let ts = format_utc_timestamp(secs);
+    let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+        *s
+    } else if let Some(s) = info.payload().downcast_ref::<String>() {
+        s.as_str()
+    } else {
+        "未知 panic"
+    };
+    let loc = info
+        .location()
+        .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+        .unwrap_or_else(|| "<unknown>".to_string());
+    let bt = std::backtrace::Backtrace::force_capture();
+    format!(
+        "============================================================\n\
+         time: {ts}\n\
+         version: {}\n\
+         location: {loc}\n\
+         message: {msg}\n\
+         backtrace:\n\
+         {bt}\n",
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
+fn append_crash_log(path: &Path, entry: &str, max_bytes: usize) {
+    if max_bytes == 0 {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let entry_bytes = entry.as_bytes();
+    let existing_len = std::fs::metadata(path).map(|m| m.len() as usize).unwrap_or(0);
+    if existing_len.saturating_add(entry_bytes.len()) <= max_bytes {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = f.write_all(entry_bytes);
+        }
+        return;
+    }
+
+    let mut buf = std::fs::read(path).unwrap_or_default();
+    let old_len = buf.len();
+    buf.extend_from_slice(entry_bytes);
+    if buf.len() > max_bytes {
+        let mut start = buf.len() - max_bytes;
+        while start < buf.len() && (buf[start] & 0b1100_0000) == 0b1000_0000 {
+            start += 1;
+        }
+        if start > 0 && start < old_len
+            && let Some(nl_rel) = buf[start..old_len].iter().position(|&b| b == b'\n')
+        {
+            start += nl_rel + 1;
+        }
+        let _ = std::fs::write(path, &buf[start..]);
+    } else {
+        let _ = std::fs::write(path, &buf);
+    }
+}
+
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(path) = crash_log_path() {
+                let entry = format_crash_entry(info);
+                append_crash_log(&path, &entry, CRASH_LOG_MAX_BYTES);
+            }
+        }));
+        default_hook(info);
+    }));
+}
+
 fn main() -> eframe::Result {
+    install_panic_hook();
     let mut size = [1200.0, 800.0];
     let env_w = winutil::app_env("WIDTH");
     let env_h = winutil::app_env("HEIGHT");
@@ -169,5 +279,36 @@ mod tests {
         }
 
         assert_eq!(parsed_sizes, expected_sizes);
+    }
+
+    #[test]
+    fn format_utc_timestamp_handles_epoch_and_leap_day() {
+        assert_eq!(super::format_utc_timestamp(0), "1970-01-01T00:00:00Z");
+        // 2024-02-29T12:34:56Z = 19782 days * 86400 + 12*3600 + 34*60 + 56
+        let secs = 19_782 * 86_400 + 12 * 3_600 + 34 * 60 + 56;
+        assert_eq!(super::format_utc_timestamp(secs), "2024-02-29T12:34:56Z");
+    }
+
+    #[test]
+    fn append_crash_log_creates_dir_appends_and_truncates_old_content() {
+        let root = std::env::temp_dir().join(format!("thundermd_crash_log_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let log_path = root.join("nested").join("crash.log");
+
+        super::append_crash_log(&log_path, "第1条崩溃日志\n", 120);
+        super::append_crash_log(&log_path, "第2条崩溃日志\n", 120);
+        let content1 = std::fs::read_to_string(&log_path).unwrap();
+        assert!(content1.contains("第1条崩溃日志"));
+        assert!(content1.contains("第2条崩溃日志"));
+
+        // 超过 max_bytes=48 时应截断旧内容，同时保留最新条目并保持有效 UTF-8
+        super::append_crash_log(&log_path, "第3条最新日志\n", 48);
+        let bytes = std::fs::read(&log_path).unwrap();
+        assert!(bytes.len() <= 48, "日志体积超出上限：{}", bytes.len());
+        let content2 = std::str::from_utf8(&bytes).expect("截断后必须保持有效 UTF-8");
+        assert!(content2.contains("第3条最新日志"));
+        assert!(!content2.contains("第1条崩溃日志"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

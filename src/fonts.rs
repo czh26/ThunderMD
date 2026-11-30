@@ -245,7 +245,8 @@ pub fn scan_system_fonts() -> FontCatalog {
 pub fn start_scan(ctx: egui::Context) -> mpsc::Receiver<FontCatalog> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let cat = scan_system_fonts();
+        let cat = std::panic::catch_unwind(std::panic::AssertUnwindSafe(scan_system_fonts))
+            .unwrap_or_default();
         let _ = tx.send(cat);
         ctx.request_repaint();
     });

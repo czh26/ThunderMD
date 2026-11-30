@@ -354,13 +354,13 @@ impl FilesState {
             {
                 let new_path = parent.join(trimmed);
                 if new_path != old_path {
-                    match std::fs::rename(&old_path, &new_path) {
+                    match rename_entry(&old_path, &new_path) {
                         Ok(()) => {
                             self.mark_dirty(&old_path);
                             self.mark_dirty(&new_path);
                             *action = Some(FilesAction::Renamed { old: old_path, new: new_path });
                         }
-                        Err(e) => self.error = Some(format!("重命名失败：{e}")),
+                        Err(e) => self.error = Some(e),
                     }
                 }
             }
@@ -469,6 +469,16 @@ impl FilesState {
     }
 }
 
+fn rename_entry(old_path: &Path, new_path: &Path) -> Result<(), String> {
+    if new_path == old_path {
+        return Ok(());
+    }
+    if !paths_eq(old_path, new_path) && std::fs::symlink_metadata(new_path).is_ok() {
+        return Err("已存在同名文件".to_string());
+    }
+    std::fs::rename(old_path, new_path).map_err(|e| format!("重命名失败：{e}"))
+}
+
 pub fn is_markdown_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -477,6 +487,38 @@ pub fn is_markdown_file(path: &Path) -> bool {
 
 pub fn paths_eq(a: &Path, b: &Path) -> bool {
     winutil::clean_path(a).to_string_lossy().eq_ignore_ascii_case(&winutil::clean_path(b).to_string_lossy())
+}
+
+fn component_eq_ci(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
+    use std::path::Component;
+    match (a, b) {
+        (Component::Prefix(pa), Component::Prefix(pb)) => pa
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&pb.as_os_str().to_string_lossy()),
+        (Component::RootDir, Component::RootDir)
+        | (Component::CurDir, Component::CurDir)
+        | (Component::ParentDir, Component::ParentDir) => true,
+        (Component::Normal(na), Component::Normal(nb)) => na
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&nb.to_string_lossy()),
+        _ => false,
+    }
+}
+
+pub fn path_starts_with_ci(path: &Path, base: &Path) -> bool {
+    let clean_p = winutil::clean_path(path);
+    let clean_b = winutil::clean_path(base);
+    let mut pc = clean_p.components();
+    for bc in clean_b.components() {
+        let Some(c) = pc.next() else {
+            return false;
+        };
+        if !component_eq_ci(c, bc) {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -488,5 +530,61 @@ mod tests {
         let mut names = ["10.md", "2.md", "1.md", "a20.md", "a3.md", "第10章.md", "第2章.md"];
         names.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(names, ["1.md", "2.md", "10.md", "a3.md", "a20.md", "第2章.md", "第10章.md"]);
+    }
+
+    #[test]
+    fn path_starts_with_ci_handles_case_boundaries_and_trailing_separators() {
+        assert!(path_starts_with_ci(Path::new(r"c:\Notes\Sub\a.md"), Path::new(r"C:\notes")));
+        assert!(path_starts_with_ci(Path::new(r"C:\notes"), Path::new(r"c:\NOTES")));
+        assert!(!path_starts_with_ci(Path::new(r"C:\ab\file.md"), Path::new(r"C:\a")));
+        assert!(!path_starts_with_ci(Path::new(r"C:\ab"), Path::new(r"C:\a")));
+        assert!(path_starts_with_ci(Path::new(r"C:\a\b.md"), Path::new(r"C:\a\")));
+        assert!(path_starts_with_ci(Path::new(r"C:\a\"), Path::new(r"C:\a")));
+        assert!(path_starts_with_ci(Path::new(r"C:\a"), Path::new(r"C:\a\")));
+        assert!(!path_starts_with_ci(Path::new(r"C:\ab\b.md"), Path::new(r"C:\a\")));
+        assert!(path_starts_with_ci(Path::new(r"c:/Notes/sub/a.md"), Path::new(r"C:\notes\SUB\")));
+        assert!(!path_starts_with_ci(Path::new(r"D:\a\b.md"), Path::new(r"C:\a")));
+        assert!(path_starts_with_ci(Path::new(r"C:\a\b.md"), Path::new(r"C:\")));
+    }
+
+    #[test]
+    fn rename_entry_rejects_existing_target_and_allows_case_only_rename() {
+        let dir = std::env::temp_dir().join(format!("thundermd_rename_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let a = dir.join("a.md");
+        let b = dir.join("b.md");
+        std::fs::write(&a, "content a").unwrap();
+        std::fs::write(&b, "content b").unwrap();
+
+        // 目标已存在（同大小写 / 仅大小写不同）均应拒绝并保留原文件
+        let err = rename_entry(&a, &b).unwrap_err();
+        assert_eq!(err, "已存在同名文件");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "content a");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "content b");
+
+        let err_ci = rename_entry(&a, &dir.join("B.md")).unwrap_err();
+        assert_eq!(err_ci, "已存在同名文件");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "content b");
+
+        // 仅修改大小写（a.md -> A.md）必须成功
+        let upper_a = dir.join("A.md");
+        rename_entry(&a, &upper_a).unwrap();
+        assert_eq!(std::fs::read_to_string(&upper_a).unwrap(), "content a");
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n == "A.md"));
+        assert!(!names.iter().any(|n| n == "a.md"));
+
+        // 重命名为不存在的新文件名应成功
+        let c = dir.join("c.md");
+        rename_entry(&upper_a, &c).unwrap();
+        assert_eq!(std::fs::read_to_string(&c).unwrap(), "content a");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

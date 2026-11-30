@@ -53,7 +53,7 @@ winresource = { version = "0.1", default-features = false }
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 strip = true
 
 # 开发版：只保留行号级调试信息（panic/回溯仍能定位到文件和行），大幅缩小 .pdb

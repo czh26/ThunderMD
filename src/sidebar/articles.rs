@@ -194,28 +194,40 @@ impl ArticlesState {
         let ctx2 = ctx.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut next_cache = HashMap::new();
-            walk_articles(&root, &root, &prev, &mut next_cache);
-            let items: Vec<ArticleItem> = next_cache.values().map(|(_, it)| it.clone()).collect();
-            let _ = tx.send(ScanOutput { root, cache: next_cache, items });
+            let scan_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut next_cache = HashMap::new();
+                walk_articles(&root, &root, &prev, &mut next_cache);
+                let items: Vec<ArticleItem> = next_cache.values().map(|(_, it)| it.clone()).collect();
+                ScanOutput { root, cache: next_cache, items }
+            }));
+            if let Ok(out) = scan_res {
+                let _ = tx.send(out);
+            }
             ctx2.request_repaint();
         });
         self.scan_rx = Some(rx);
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.scan_rx
-            && let Ok(out) = rx.try_recv()
-        {
-            self.scan_rx = None;
-            if self.root.as_ref() == Some(&out.root) {
-                self.cache = out.cache;
-                self.items = out.items;
-                self.sort_items();
-            }
-            if self.rescan_pending {
-                self.rescan_pending = false;
-                self.trigger_scan(ctx);
+        if let Some(rx) = &self.scan_rx {
+            match rx.try_recv() {
+                Ok(out) => {
+                    self.scan_rx = None;
+                    if self.root.as_ref() == Some(&out.root) {
+                        self.cache = out.cache;
+                        self.items = out.items;
+                        self.sort_items();
+                    }
+                    if self.rescan_pending {
+                        self.rescan_pending = false;
+                        self.trigger_scan(ctx);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.scan_rx = None;
+                    self.rescan_pending = false;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
     }
@@ -343,5 +355,19 @@ mod tests {
 
         let (t3, _) = extract_title_and_summary("只有普通正文", Path::new("fallback_name.md"));
         assert_eq!(t3, "fallback_name");
+    }
+
+    #[test]
+    fn poll_clears_loading_state_when_scan_channel_disconnects() {
+        let (tx, rx) = mpsc::channel::<ScanOutput>();
+        drop(tx);
+        let mut state = ArticlesState {
+            scan_rx: Some(rx),
+            rescan_pending: true,
+            ..Default::default()
+        };
+        state.poll(&egui::Context::default());
+        assert!(state.scan_rx.is_none());
+        assert!(!state.rescan_pending);
     }
 }

@@ -172,7 +172,7 @@ pub struct ParseOptions {
     pub front_matter: bool,
 }
 
-pub fn parse(text: &str, th: &Theme, opts: &ParseOptions) -> Doc {
+pub fn parser_options(sup_sub: bool) -> Options {
     let mut o = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
@@ -181,9 +181,14 @@ pub fn parse(text: &str, th: &Theme, opts: &ParseOptions) -> Doc {
         | Options::ENABLE_GFM
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
         | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
-    if opts.sup_sub {
+    if sup_sub {
         o |= Options::ENABLE_SUPERSCRIPT | Options::ENABLE_SUBSCRIPT;
     }
+    o
+}
+
+pub fn parse(text: &str, th: &Theme, opts: &ParseOptions) -> Doc {
+    let o = parser_options(opts.sup_sub);
     let mut p = DocParser::new(th, opts.front_matter, opts.sup_sub);
     for (ev, range) in Parser::new_ext(text, o).into_offset_iter() {
         p.event(ev, range, text);

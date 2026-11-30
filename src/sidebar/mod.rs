@@ -33,9 +33,15 @@ pub struct SidebarState {
     watcher: Option<RecommendedWatcher>,
     watch_rx: Option<mpsc::Receiver<Vec<PathBuf>>>,
     prev_focused: bool,
+    watcher_warned: bool,
+    pending_watcher_warning: bool,
 }
 
 impl SidebarState {
+    pub fn take_watcher_warning(&mut self) -> bool {
+        std::mem::take(&mut self.pending_watcher_warning)
+    }
+
     pub fn sync_root(&mut self, ctx: &egui::Context, root: Option<&Path>) {
         let clean = root.map(winutil::clean_path);
         if self.watch_root != clean {
@@ -45,17 +51,29 @@ impl SidebarState {
             if let Some(dir) = &clean {
                 let (tx, rx) = mpsc::channel();
                 let ctx2 = ctx.clone();
-                if let Ok(mut w) = notify::recommended_watcher(move |res: notify::Result<Event>| {
+                let watcher_res = notify::recommended_watcher(move |res: notify::Result<Event>| {
                     if let Ok(ev) = res
                         && !ev.paths.is_empty()
                     {
                         let _ = tx.send(ev.paths);
                         ctx2.request_repaint();
                     }
-                }) && w.watch(dir, RecursiveMode::Recursive).is_ok()
-                {
-                    self.watcher = Some(w);
-                    self.watch_rx = Some(rx);
+                })
+                .and_then(|mut w| {
+                    w.watch(dir, RecursiveMode::Recursive)?;
+                    Ok(w)
+                });
+                match watcher_res {
+                    Ok(w) => {
+                        self.watcher = Some(w);
+                        self.watch_rx = Some(rx);
+                    }
+                    Err(_) => {
+                        if !self.watcher_warned {
+                            self.watcher_warned = true;
+                            self.pending_watcher_warning = true;
+                        }
+                    }
                 }
             }
         }
@@ -227,5 +245,27 @@ impl SidebarState {
         }
 
         (action, panel_rect.width())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_root_warns_only_once_when_watcher_fails() {
+        let mut sb = SidebarState::default();
+        let ctx = egui::Context::default();
+        let missing1 = std::env::temp_dir().join(format!("thundermd_no_such_dir_1_{}", std::process::id()));
+        let missing2 = std::env::temp_dir().join(format!("thundermd_no_such_dir_2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing1);
+        let _ = std::fs::remove_dir_all(&missing2);
+
+        sb.sync_root(&ctx, Some(&missing1));
+        assert!(sb.take_watcher_warning(), "首次 watch 失败应触发一次提示");
+        assert!(!sb.take_watcher_warning(), "take 后不应重复提示");
+
+        sb.sync_root(&ctx, Some(&missing2));
+        assert!(!sb.take_watcher_warning(), "后续失败不应再提示");
     }
 }

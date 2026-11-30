@@ -159,6 +159,24 @@ fn decode_cli_paths(bytes: &[u8]) -> Option<Vec<PathBuf>> {
     Some(strings.into_iter().map(PathBuf::from).collect())
 }
 
+struct PipeHandleGuard {
+    handle: HANDLE,
+    connected: bool,
+}
+
+impl Drop for PipeHandleGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
+            unsafe {
+                if self.connected {
+                    DisconnectNamedPipe(self.handle);
+                }
+                CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
 fn spawn_pipe_server(
     pipe_path: String,
     tx: mpsc::Sender<Vec<PathBuf>>,
@@ -168,74 +186,75 @@ fn spawn_pipe_server(
     std::thread::spawn(move || {
         let pipe_w = winutil::to_wide_nul(&pipe_path);
         loop {
-            let h = unsafe {
-                CreateNamedPipeW(
-                    pipe_w.as_ptr(),
-                    PIPE_ACCESS_INBOUND,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                    PIPE_UNLIMITED_INSTANCES,
-                    0,
-                    65536,
-                    0,
-                    std::ptr::null(),
-                )
-            };
-            if h == INVALID_HANDLE_VALUE || h.is_null() {
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            }
+            let iter_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> bool {
+                let h = unsafe {
+                    CreateNamedPipeW(
+                        pipe_w.as_ptr(),
+                        PIPE_ACCESS_INBOUND,
+                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                        PIPE_UNLIMITED_INSTANCES,
+                        0,
+                        65536,
+                        0,
+                        std::ptr::null(),
+                    )
+                };
+                if h == INVALID_HANDLE_VALUE || h.is_null() {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return true;
+                }
+                let mut guard = PipeHandleGuard { handle: h, connected: false };
 
-            let connected = unsafe {
-                ConnectNamedPipe(h, std::ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
-            };
-            if connected {
-                let mut payload = Vec::new();
-                let mut chunk = [0u8; 4096];
-                loop {
-                    let mut read_bytes: u32 = 0;
-                    let ok = unsafe {
-                        ReadFile(
-                            h,
-                            chunk.as_mut_ptr(),
-                            chunk.len() as u32,
-                            &raw mut read_bytes,
-                            std::ptr::null_mut(),
-                        )
-                    };
-                    if ok == 0 {
-                        let _ = unsafe { GetLastError() == ERROR_BROKEN_PIPE };
-                        break;
+                let connected = unsafe {
+                    ConnectNamedPipe(h, std::ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
+                };
+                if connected {
+                    guard.connected = true;
+                    let mut payload = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let mut read_bytes: u32 = 0;
+                        let ok = unsafe {
+                            ReadFile(
+                                h,
+                                chunk.as_mut_ptr(),
+                                chunk.len() as u32,
+                                &raw mut read_bytes,
+                                std::ptr::null_mut(),
+                            )
+                        };
+                        if ok == 0 {
+                            let _ = unsafe { GetLastError() == ERROR_BROKEN_PIPE };
+                            break;
+                        }
+                        if read_bytes == 0 {
+                            break;
+                        }
+                        let take = (read_bytes as usize).min(MAX_PIPE_PAYLOAD_BYTES.saturating_sub(payload.len()));
+                        payload.extend_from_slice(&chunk[..take]);
+                        if payload.len() >= MAX_PIPE_PAYLOAD_BYTES {
+                            break;
+                        }
                     }
-                    if read_bytes == 0 {
-                        break;
-                    }
-                    let take = (read_bytes as usize).min(MAX_PIPE_PAYLOAD_BYTES.saturating_sub(payload.len()));
-                    payload.extend_from_slice(&chunk[..take]);
-                    if payload.len() >= MAX_PIPE_PAYLOAD_BYTES {
-                        break;
-                    }
-                }
-                unsafe {
-                    DisconnectNamedPipe(h);
-                    CloseHandle(h);
-                }
+                    drop(guard);
 
-                if let Some(paths) = decode_cli_paths(&payload) {
-                    if tx.send(paths).is_err() {
-                        break;
-                    }
-                    let hwnd = hwnd_slot.load(Ordering::Relaxed);
-                    if hwnd != 0 {
-                        winutil::restore_and_focus_hwnd(hwnd);
-                    }
-                    if let Some(ctx) = ctx_slot.get() {
-                        ctx.request_repaint();
+                    if let Some(paths) = decode_cli_paths(&payload) {
+                        if tx.send(paths).is_err() {
+                            return false;
+                        }
+                        let hwnd = hwnd_slot.load(Ordering::Relaxed);
+                        if hwnd != 0 {
+                            winutil::restore_and_focus_hwnd(hwnd);
+                        }
+                        if let Some(ctx) = ctx_slot.get() {
+                            ctx.request_repaint();
+                        }
                     }
                 }
-            } else {
-                unsafe {
-                    CloseHandle(h);
-                }
+                true
+            }));
+            if matches!(iter_res, Ok(false)) {
+                break;
             }
         }
     });
@@ -266,9 +285,15 @@ fn write_all_pipe(handle: HANDLE, data: &[u8]) -> bool {
     true
 }
 
-fn send_payload_to_pipe(pipe_path: &str, payload: &[u8]) -> bool {
+fn send_payload_to_pipe_until(
+    pipe_path: &str,
+    payload: &[u8],
+    timeout: Duration,
+    retry_interval: Duration,
+) -> bool {
     let pipe_w = winutil::to_wide_nul(pipe_path);
-    for _ in 0..15 {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
         let h = unsafe {
             CreateFileW(
                 pipe_w.as_ptr(),
@@ -291,15 +316,28 @@ fn send_payload_to_pipe(pipe_path: &str, payload: &[u8]) -> bool {
         } else {
             let err = unsafe { GetLastError() };
             if err == ERROR_PIPE_BUSY {
-                unsafe {
-                    WaitNamedPipeW(pipe_w.as_ptr(), 200);
+                let rem_ms = deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_millis()
+                    .min(200) as u32;
+                if rem_ms > 0 {
+                    unsafe {
+                        WaitNamedPipeW(pipe_w.as_ptr(), rem_ms);
+                    }
+                    continue;
                 }
-                continue;
             }
         }
-        std::thread::sleep(Duration::from_millis(100));
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep(retry_interval.min(deadline - now));
     }
-    false
+}
+
+fn send_payload_to_pipe(pipe_path: &str, payload: &[u8]) -> bool {
+    send_payload_to_pipe_until(pipe_path, payload, Duration::from_millis(1500), Duration::from_millis(100))
 }
 
 /// 在启动窗口前判断是否已有主实例：
@@ -396,19 +434,27 @@ mod tests {
         let hwnd_slot = Arc::new(AtomicIsize::new(0));
         spawn_pipe_server(test_pipe.clone(), tx, ctx_slot, hwnd_slot);
 
-        // 等待服务端首轮 CreateNamedPipeW 就绪
-        std::thread::sleep(Duration::from_millis(60));
-
         let sent_paths = vec![PathBuf::from(r"C:\notes\first.md"), PathBuf::from(r"C:\notes\second.md")];
         let payload = encode_cli_paths(&sent_paths);
-        assert!(send_payload_to_pipe(&test_pipe, &payload), "应能连接并发送路径列表");
-        let received = rx.recv_timeout(Duration::from_secs(2)).expect("应收到路径列表");
+        assert!(
+            send_payload_to_pipe_until(&test_pipe, &payload, Duration::from_secs(5), Duration::from_millis(20)),
+            "应能在 5 秒内连接并发送路径列表"
+        );
+        let received = rx.recv_timeout(Duration::from_secs(5)).expect("应收到路径列表");
         assert_eq!(received, sent_paths);
 
         // 空参数数组也应能正常发送以唤醒已有窗口
         let empty_payload = encode_cli_paths(&[]);
-        assert!(send_payload_to_pipe(&test_pipe, &empty_payload), "应能发送空参数唤醒消息");
-        let received_empty = rx.recv_timeout(Duration::from_secs(2)).expect("应收到空参数列表");
+        assert!(
+            send_payload_to_pipe_until(
+                &test_pipe,
+                &empty_payload,
+                Duration::from_secs(5),
+                Duration::from_millis(20),
+            ),
+            "应能发送空参数唤醒消息"
+        );
+        let received_empty = rx.recv_timeout(Duration::from_secs(5)).expect("应收到空参数列表");
         assert!(received_empty.is_empty());
     }
 }

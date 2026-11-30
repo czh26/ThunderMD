@@ -20,6 +20,27 @@ pub struct ExportOptions {
     pub fallback_title: String,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ExportReport {
+    pub html: String,
+    pub failed_images: Vec<String>,
+}
+
+pub fn format_failed_images_notice(failed: &[String]) -> Option<String> {
+    if failed.is_empty() {
+        return None;
+    }
+    const MAX_LISTED: usize = 5;
+    let listed: Vec<&str> = failed.iter().take(MAX_LISTED).map(String::as_str).collect();
+    let suffix = if failed.len() > MAX_LISTED { " 等" } else { "" };
+    Some(format!(
+        "导出成功，但有 {} 张图片无法内嵌：{}{}",
+        failed.len(),
+        listed.join("、"),
+        suffix
+    ))
+}
+
 pub fn to_html_fragment(md: &str, base_dir: Option<&Path>, sup_sub: bool) -> String {
     export_markdown(
         md,
@@ -35,16 +56,12 @@ pub fn to_html_fragment(md: &str, base_dir: Option<&Path>, sup_sub: bool) -> Str
 }
 
 pub fn export_markdown(md: &str, opts: &ExportOptions) -> String {
-    let mut p_opts = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_GFM
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
-        | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
-    if opts.sup_sub {
-        p_opts |= Options::ENABLE_SUPERSCRIPT | Options::ENABLE_SUBSCRIPT;
-    }
+    export_markdown_with_report(md, opts).html
+}
+
+pub fn export_markdown_with_report(md: &str, opts: &ExportOptions) -> ExportReport {
+    let p_opts = markdown::parser_options(opts.sup_sub);
+    let mut failed_images: Vec<String> = Vec::new();
 
     // 预扫描标题（计算去重后的 slug id 与首个一级标题）+ Front Matter title
     let (headings, fm_title, first_h1) = prescan_doc(md, p_opts);
@@ -210,7 +227,7 @@ pub fn export_markdown(md: &str, opts: &ExportOptions) -> String {
                 } else {
                     in_image = true;
                     let final_url = if opts.embed_images_base64 {
-                        embed_image_if_local(&dest_url, opts.base_dir.as_deref())
+                        embed_image_if_local(&dest_url, opts.base_dir.as_deref(), &mut failed_images)
                     } else {
                         dest_url.into_string()
                     };
@@ -272,11 +289,11 @@ pub fn export_markdown(md: &str, opts: &ExportOptions) -> String {
                 }
             }
             Event::Html(h) => {
-                let fixed = normalize_media_html(&h, opts);
+                let fixed = normalize_media_html(&h, opts, &mut failed_images);
                 push_target(Event::Html(fixed.into()), in_para_capture, &mut para_buf, &mut out_events);
             }
             Event::InlineHtml(h) => {
-                let fixed = normalize_media_html(&h, opts);
+                let fixed = normalize_media_html(&h, opts, &mut failed_images);
                 push_target(Event::InlineHtml(fixed.into()), in_para_capture, &mut para_buf, &mut out_events);
             }
             other => {
@@ -292,11 +309,12 @@ pub fn export_markdown(md: &str, opts: &ExportOptions) -> String {
     let mut body = String::new();
     pulldown_cmark::html::push_html(&mut body, out_events.into_iter());
 
-    if !opts.full_document {
-        return body;
-    }
-
-    wrap_full_document(&doc_title, &body, opts.theme)
+    let html = if opts.full_document {
+        wrap_full_document(&doc_title, &body, opts.theme)
+    } else {
+        body
+    };
+    ExportReport { html, failed_images }
 }
 
 #[derive(Clone)]
@@ -500,7 +518,7 @@ fn alert_class(k: BlockQuoteKind) -> &'static str {
     }
 }
 
-fn normalize_media_html(raw: &str, opts: &ExportOptions) -> String {
+fn normalize_media_html(raw: &str, opts: &ExportOptions, failed: &mut Vec<String>) -> String {
     let mut s = raw.to_string();
     let lower = s.to_ascii_lowercase();
     for tag in ["<video", "<audio"] {
@@ -518,7 +536,7 @@ fn normalize_media_html(raw: &str, opts: &ExportOptions) -> String {
             && parsed.name == "img"
             && let Some(src) = parsed.attr("src")
         {
-            let data_url = embed_image_if_local(src, opts.base_dir.as_deref());
+            let data_url = embed_image_if_local(src, opts.base_dir.as_deref(), failed);
             if data_url != src {
                 s = s.replacen(src, &data_url, 1);
             }
@@ -527,7 +545,7 @@ fn normalize_media_html(raw: &str, opts: &ExportOptions) -> String {
     s
 }
 
-fn embed_image_if_local(url: &str, base_dir: Option<&Path>) -> String {
+fn embed_image_if_local(url: &str, base_dir: Option<&Path>, failed: &mut Vec<String>) -> String {
     if url.starts_with("http://")
         || url.starts_with("https://")
         || url.starts_with("data:")
@@ -538,6 +556,10 @@ fn embed_image_if_local(url: &str, base_dir: Option<&Path>) -> String {
     let decoded = markdown::percent_decode(url);
     let path = resolve_path(&decoded, base_dir);
     let Ok(bytes) = std::fs::read(&path) else {
+        let display = if decoded.is_empty() { url.to_string() } else { decoded };
+        if !failed.iter().any(|p| p == &display) {
+            failed.push(display);
+        }
         return url.to_string();
     };
     let mime = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
@@ -846,5 +868,77 @@ fn demo() {}
         let html = to_html_fragment(src, None, false);
         let back_md = convert::html_to_markdown(&html);
         assert_eq!(event_skeleton(src), event_skeleton(&back_md));
+    }
+
+    #[test]
+    fn export_heading_explicit_anchor_sets_id_and_strips_attr_text() {
+        let md = "# 标题 {#my-id}\n\n[TOC]\n";
+        let html = export_markdown(
+            md,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                base_dir: None,
+                sup_sub: false,
+                fallback_title: "默认标题".into(),
+            },
+        );
+        assert!(html.contains("<h1 id=\"my-id\">标题</h1>"), "HTML 中未找到预期标题 id：\n{html}");
+        assert!(!html.contains("{#my-id}"), "标题文字或 HTML 不应残留 {{#my-id}}：\n{html}");
+        assert!(html.contains("<a href=\"#my-id\">标题</a>"), "TOC 应链接到 #my-id：\n{html}");
+
+        let frag = to_html_fragment("# 标题 {#my-id}", None, false);
+        assert!(frag.contains("<h1 id=\"my-id\">标题</h1>"));
+        assert!(!frag.contains("{#my-id}"));
+    }
+
+    #[test]
+    fn embed_images_collects_missing_files_and_formats_notice_up_to_five() {
+        let dir = std::env::temp_dir().join(format!("thundermd_export_img_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let md = "\
+![remote](https://example.com/ok.png)
+![m1](missing1.png)
+![m2](missing2.png)
+![m3](missing3.png)
+![m4](missing4.png)
+![m5](missing5.png)
+![m1_dup](missing1.png)
+<img src=\"missing6.png\" alt=\"m6\">
+";
+        let report = export_markdown_with_report(
+            md,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: true,
+                base_dir: Some(dir.clone()),
+                sup_sub: false,
+                fallback_title: "导出测试".into(),
+            },
+        );
+
+        assert!(report.html.contains("src=\"missing1.png\""));
+        assert!(report.html.contains("src=\"https://example.com/ok.png\""));
+        assert_eq!(
+            report.failed_images,
+            vec!["missing1.png", "missing2.png", "missing3.png", "missing4.png", "missing5.png", "missing6.png"]
+        );
+
+        let notice = format_failed_images_notice(&report.failed_images).unwrap();
+        assert_eq!(
+            notice,
+            "导出成功，但有 6 张图片无法内嵌：missing1.png、missing2.png、missing3.png、missing4.png、missing5.png 等"
+        );
+        assert!(!notice.contains("missing6.png"));
+
+        let notice_two = format_failed_images_notice(&report.failed_images[..2]).unwrap();
+        assert_eq!(notice_two, "导出成功，但有 2 张图片无法内嵌：missing1.png、missing2.png");
+        assert!(format_failed_images_notice(&[]).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

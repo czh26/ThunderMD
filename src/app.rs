@@ -95,6 +95,12 @@ impl BenchRunner {
     }
 }
 
+#[derive(Clone, Copy)]
+enum NoticeKind {
+    Success,
+    Warn,
+}
+
 pub struct MdApp {
     docs: Vec<Document>,
     active: usize,
@@ -117,8 +123,6 @@ pub struct MdApp {
     sidebar: SidebarState,
     jobs: crate::jobs::JobHub,
     export_dialog_open: bool,
-    export_follow_theme: bool,
-    export_embed_images: bool,
     shortcuts_ui: crate::shortcuts_ui::ShortcutsUiState,
     manual: ManualState,
     last_doc_uid: Option<u64>,
@@ -133,7 +137,7 @@ pub struct MdApp {
     single_instance: Option<SingleInstanceHost>,
     file_assoc_status: AssocStatus,
     was_focused: bool,
-    notice: Option<(String, Instant)>,
+    notice: Option<(NoticeKind, String, Instant)>,
     test_hover_btn: Option<WindowControlBtn>,
     test_unfocused: bool,
     shot: Option<ShotRunner>,
@@ -245,8 +249,6 @@ impl MdApp {
             sidebar: SidebarState::default(),
             jobs: crate::jobs::JobHub::default(),
             export_dialog_open: false,
-            export_follow_theme: true,
-            export_embed_images: false,
             shortcuts_ui: crate::shortcuts_ui::ShortcutsUiState::default(),
             manual: ManualState::default(),
             last_doc_uid: None,
@@ -384,7 +386,11 @@ impl MdApp {
     }
 
     fn show_notice(&mut self, msg: impl Into<String>) {
-        self.notice = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
+        self.notice = Some((NoticeKind::Success, msg.into(), Instant::now() + Duration::from_secs(4)));
+    }
+
+    fn show_warn_notice(&mut self, msg: impl Into<String>) {
+        self.notice = Some((NoticeKind::Warn, msg.into(), Instant::now() + Duration::from_secs(6)));
     }
 
     fn refresh_file_assoc_status(&mut self) {
@@ -424,7 +430,7 @@ impl MdApp {
         if self.jobs.has_banner() {
             return;
         }
-        let Some((msg, deadline)) = self.notice.clone() else {
+        let Some((kind, msg, deadline)) = self.notice.clone() else {
             return;
         };
         let now = Instant::now();
@@ -434,6 +440,10 @@ impl MdApp {
         }
         ctx.request_repaint_after(deadline.saturating_duration_since(now));
         let spec = theme::current(ctx);
+        let (icon, col) = match kind {
+            NoticeKind::Success => ("✓", spec.semantic.success),
+            NoticeKind::Warn => ("⚠", spec.semantic.warn),
+        };
         let mut dismiss = false;
         egui::Area::new(egui::Id::unique("thundermd_notice_banner"))
             .anchor(Align2::RIGHT_BOTTOM, [-14.0, -(STATUS_BAR_H + 10.0)])
@@ -447,7 +457,7 @@ impl MdApp {
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("✓ {msg}")).strong().color(spec.semantic.success));
+                            ui.label(egui::RichText::new(format!("{icon} {msg}")).strong().color(col));
                             if ui.small_button("×").on_hover_text("关闭提示").clicked() {
                                 dismiss = true;
                             }
@@ -749,7 +759,8 @@ impl MdApp {
         let mut to_close = Vec::new();
         for (i, d) in self.docs.iter_mut().enumerate() {
             let affected = d.path.as_ref().is_some_and(|p| {
-                crate::sidebar::files::paths_eq(p, &del_clean) || p.starts_with(&del_clean)
+                crate::sidebar::files::paths_eq(p, &del_clean)
+                    || crate::sidebar::files::path_starts_with_ci(p, &del_clean)
             });
             if affected {
                 if d.dirty {
@@ -2938,7 +2949,7 @@ impl MdApp {
 
         let out_path = winutil::clean_path(&picked);
         let md = doc.text.clone();
-        let export_theme = if full_document && self.export_follow_theme {
+        let export_theme = if full_document && self.settings.export_follow_theme {
             self.settings.theme
         } else {
             ThemeId::ZenHorizon
@@ -2946,15 +2957,18 @@ impl MdApp {
         let opts = crate::export::ExportOptions {
             full_document,
             theme: export_theme,
-            embed_images_base64: full_document && self.export_embed_images,
+            embed_images_base64: full_document && self.settings.export_embed_images,
             base_dir: doc.base_dir().map(Path::to_path_buf),
             sup_sub: self.settings.sup_sub,
             fallback_title: stem,
         };
         self.jobs.spawn(ctx.clone(), move || {
-            let html = crate::export::export_markdown(&md, &opts);
-            match std::fs::write(&out_path, html.as_bytes()) {
-                Ok(()) => crate::jobs::JobResult::ExportDone { path: out_path },
+            let report = crate::export::export_markdown_with_report(&md, &opts);
+            match std::fs::write(&out_path, report.html.as_bytes()) {
+                Ok(()) => crate::jobs::JobResult::ExportDone {
+                    path: out_path,
+                    failed_images: report.failed_images,
+                },
                 Err(e) => crate::jobs::JobResult::Failed(format!("导出 HTML 失败：{}\n{e}", out_path.display())),
             }
         });
@@ -2977,12 +2991,12 @@ impl MdApp {
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new("页面配色").strong());
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.export_follow_theme, true, "跟随当前主题");
-                    ui.radio_value(&mut self.export_follow_theme, false, "固定为浅色主题（01 无界疾风）");
+                    ui.radio_value(&mut self.settings.export_follow_theme, true, "跟随当前主题");
+                    ui.radio_value(&mut self.settings.export_follow_theme, false, "固定为浅色主题（01 无界疾风）");
                 });
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("图片资源").strong());
-                ui.checkbox(&mut self.export_embed_images, "将本地图片转为 Base64 内嵌到 HTML")
+                ui.checkbox(&mut self.settings.export_embed_images, "将本地图片转为 Base64 内嵌到 HTML")
                     .on_hover_text("开启后可生成单文件 HTML，方便离线分享；关闭则保留相对路径。");
                 ui.add_space(10.0);
                 ui.separator();
@@ -3285,13 +3299,20 @@ impl eframe::App for MdApp {
         }
         self.was_focused = cur_focused;
 
-        if let Some(rx) = &self.font_scan_rx
-            && let Ok(cat) = rx.try_recv()
-        {
-            self.font_catalog = Some(cat);
-            self.font_scan_rx = None;
-            let choice = self.font_choice();
-            fonts::apply_choice(ctx, self.font_catalog.as_ref(), &choice);
+        if let Some(rx) = &self.font_scan_rx {
+            match rx.try_recv() {
+                Ok(cat) => {
+                    self.font_catalog = Some(cat);
+                    self.font_scan_rx = None;
+                    let choice = self.font_choice();
+                    fonts::apply_choice(ctx, self.font_catalog.as_ref(), &choice);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.font_catalog = Some(FontCatalog::default());
+                    self.font_scan_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
         }
 
         let polled = self.jobs.poll();
@@ -3347,6 +3368,9 @@ impl eframe::App for MdApp {
             .clone()
             .or_else(|| self.doc().base_dir().map(Path::to_path_buf));
         self.sidebar.sync_root(ctx, effective_root.as_deref());
+        if self.sidebar.take_watcher_warning() {
+            self.show_warn_notice("文件监听不可用，文件树不会自动刷新");
+        }
         self.sidebar.poll_watchers(ctx);
 
         if self.settings.sidebar_open {

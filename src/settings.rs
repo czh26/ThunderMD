@@ -103,6 +103,12 @@ pub struct Settings {
     /// 最近打开/保存的文件记录（置顶项优先）
     #[serde(default)]
     pub recent_files: Vec<RecentFile>,
+    /// 导出 HTML 时跟随当前主题（关闭则固定为浅色主题 01 无界疾风）
+    #[serde(default = "default_true")]
+    pub export_follow_theme: bool,
+    /// 导出 HTML 时将本地图片转为 Base64 内嵌
+    #[serde(default)]
+    pub export_embed_images: bool,
 }
 
 impl Default for Settings {
@@ -142,6 +148,8 @@ impl Default for Settings {
             stats_exclude_syntax: true,
             keybindings: BTreeMap::new(),
             recent_files: Vec::new(),
+            export_follow_theme: true,
+            export_embed_images: false,
         }
     }
 }
@@ -387,5 +395,22 @@ mod tests {
         s.clear_unpinned_recents();
         assert_eq!(s.recent_files.len(), 1);
         assert!(s.recent_files[0].pinned);
+    }
+
+    #[test]
+    fn export_options_default_and_persist_roundtrip() {
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(empty.export_follow_theme);
+        assert!(!empty.export_embed_images);
+
+        let custom = Settings {
+            export_follow_theme: false,
+            export_embed_images: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        let loaded: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!loaded.export_follow_theme);
+        assert!(loaded.export_embed_images);
     }
 }
