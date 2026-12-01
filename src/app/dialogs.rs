@@ -1,0 +1,750 @@
+//! 通知横幅与各类弹窗（未保存确认、编码回退、大文件确认、导出、恢复、字数统计与错误提示）。
+
+use super::{AfterSaveAction, MdApp, NoticeKind};
+use crate::backup::{self, DiskComparison};
+use crate::dialog;
+use crate::encoding::TextEncoding;
+use crate::settings::Settings;
+use crate::stats;
+use crate::theme::{self, CHROME, STATUS_BAR_H, ThemeId};
+use crate::window_frame;
+use crate::winutil;
+use eframe::egui::{self, Align, Align2, Frame, Margin, Stroke};
+use std::path::Path;
+use std::time::Instant;
+
+#[derive(Clone)]
+pub(super) enum ConfirmAction {
+    CloseTab(u64),
+    CloseBatch(Vec<u64>),
+    Quit,
+}
+
+impl MdApp {
+    pub(super) fn notice_banner_ui(&mut self, ctx: &egui::Context) {
+        if self.jobs.has_banner() {
+            return;
+        }
+        let Some((kind, msg, deadline)) = self.notice.clone() else {
+            return;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            self.notice = None;
+            return;
+        }
+        ctx.request_repaint_after(deadline.saturating_duration_since(now));
+        let spec = theme::current(ctx);
+        let (icon, col) = match kind {
+            NoticeKind::Success => ("✓", spec.semantic.success),
+            NoticeKind::Warn => ("⚠", spec.semantic.warn),
+        };
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::unique("thundermd_notice_banner"))
+            .anchor(Align2::RIGHT_BOTTOM, [-14.0, -(STATUS_BAR_H + 10.0)])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(spec.popup_bg)
+                    .stroke(Stroke::new(1.0, spec.border))
+                    .shadow(spec.popup_shadow)
+                    .corner_radius(8)
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("{icon} {msg}")).strong().color(col));
+                            if ui.small_button("×").on_hover_text("关闭提示").clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    });
+            });
+        if dismiss {
+            self.notice = None;
+        }
+    }
+
+    pub(super) fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.confirm.clone() else { return };
+
+        match action {
+            ConfirmAction::CloseTab(uid) => {
+                let Some(idx) = self.idx_by_uid(uid) else {
+                    self.confirm = None;
+                    return;
+                };
+                let name = self.docs[idx].display_name();
+                let mut choice = None;
+                egui::Window::new("未保存的修改")
+                    .order(egui::Order::Foreground)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label(format!("文档「{name}」有未保存的修改，是否保存？"));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("保存").clicked() {
+                                choice = Some(0);
+                            }
+                            if ui.button("不保存").clicked() {
+                                choice = Some(1);
+                            }
+                            if ui.button("取消").clicked() {
+                                choice = Some(2);
+                            }
+                        });
+                    });
+                match choice {
+                    Some(0) => {
+                        self.confirm = None;
+                        if self.save_doc_with_continuation(idx, AfterSaveAction::CloseTab(uid))
+                            && let Some(cur) = self.idx_by_uid(uid)
+                        {
+                            self.force_close_idx(cur);
+                        }
+                    }
+                    Some(1) => {
+                        self.confirm = None;
+                        self.force_close_idx(idx);
+                    }
+                    Some(_) => self.confirm = None,
+                    None => {}
+                }
+            }
+            ConfirmAction::CloseBatch(uids) => {
+                let names: Vec<String> =
+                    uids.iter().filter_map(|&u| self.idx_by_uid(u).map(|i| self.docs[i].display_name())).collect();
+                if names.is_empty() {
+                    self.confirm = None;
+                    return;
+                }
+                let mut choice = None;
+                egui::Window::new("未保存的修改")
+                    .order(egui::Order::Foreground)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label("以下文档有未保存的修改：");
+                        ui.add_space(4.0);
+                        for n in &names {
+                            ui.label(format!("  ● {n}"));
+                        }
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("全部保存").clicked() {
+                                choice = Some(0);
+                            }
+                            if ui.button("全部不保存").clicked() {
+                                choice = Some(1);
+                            }
+                            if ui.button("取消").clicked() {
+                                choice = Some(2);
+                            }
+                        });
+                    });
+                match choice {
+                    Some(0) => {
+                        self.confirm = None;
+                        self.save_and_close_batch(&uids);
+                    }
+                    Some(1) => {
+                        self.confirm = None;
+                        for uid in uids {
+                            if let Some(idx) = self.idx_by_uid(uid) {
+                                self.force_close_idx(idx);
+                            }
+                        }
+                    }
+                    Some(_) => self.confirm = None,
+                    None => {}
+                }
+            }
+            ConfirmAction::Quit => {
+                let dirty_list: Vec<(u64, String)> =
+                    self.docs.iter().filter(|d| d.dirty).map(|d| (d.uid, d.display_name())).collect();
+                if dirty_list.is_empty() {
+                    self.confirm = None;
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                let mut choice = None;
+                egui::Window::new("退出前保存")
+                    .order(egui::Order::Foreground)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label("以下文档有未保存的修改，退出前是否保存？");
+                        ui.add_space(4.0);
+                        for (_, n) in &dirty_list {
+                            ui.label(format!("  ● {n}"));
+                        }
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("全部保存").clicked() {
+                                choice = Some(0);
+                            }
+                            if ui.button("全部不保存").clicked() {
+                                choice = Some(1);
+                            }
+                            if ui.button("取消").clicked() {
+                                choice = Some(2);
+                            }
+                        });
+                    });
+                match choice {
+                    Some(0) => {
+                        self.confirm = None;
+                        let dirty_uids: Vec<u64> = dirty_list.into_iter().map(|(u, _)| u).collect();
+                        self.save_and_quit(ctx, &dirty_uids);
+                    }
+                    Some(1) => {
+                        self.confirm = None;
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Some(_) => self.confirm = None,
+                    None => {}
+                }
+            }
+        }
+    }
+
+    pub(super) fn decode_fallback_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.pending_decode_fallback.front().cloned() else {
+            return;
+        };
+        let spec = theme::current(ctx);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let mut choice = None;
+        egui::Window::new("无法识别文件编码")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("文件「{name}」既不是合法的 UTF-8 / UTF-16，也不是可识别的 GBK 文本。"));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(path.display().to_string())
+                        .small()
+                        .color(spec.muted_fg),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("若强行按 UTF-8 打开，内容可能出现乱码；之后保存将覆盖原文件。")
+                        .color(spec.semantic.warn),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("按 UTF-8 打开（可能乱码，保存会损坏原文件）").clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("取消").clicked() {
+                        choice = Some(1);
+                    }
+                });
+            });
+        if let Some(c) = choice {
+            self.pending_decode_fallback.pop_front();
+            if c == 0 {
+                self.open_file_lossy_utf8(path);
+            }
+        }
+    }
+
+    pub(super) fn large_file_confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some((path, size_bytes)) = self.pending_large_file_confirm.front().cloned() else {
+            return;
+        };
+        let spec = theme::current(ctx);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let size_mb = size_bytes as f64 / (1024.0 * 1024.0);
+        let mut choice = None;
+        egui::Window::new("打开超大文件")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("文件「{name}」体积为 {size_mb:.1} MB（超过 20 MB）。"));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(path.display().to_string())
+                        .small()
+                        .color(spec.muted_fg),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("打开超大文件可能需要较多内存并在排版时出现短暂卡顿，是否继续打开？")
+                        .color(spec.semantic.warn),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("继续打开").clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("取消").clicked() {
+                        choice = Some(1);
+                    }
+                });
+            });
+        if let Some(c) = choice {
+            self.pending_large_file_confirm.pop_front();
+            if c == 0 {
+                self.spawn_open_file_async(path, false, false);
+            }
+        }
+    }
+
+    pub(super) fn utf8_save_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_utf8_save.clone() else {
+            return;
+        };
+        let Some(idx) = self.idx_by_uid(pending.doc_uid) else {
+            self.pending_utf8_save = None;
+            return;
+        };
+        let spec = theme::current(ctx);
+        let name = self.docs[idx].display_name();
+        let mut choice = None;
+        egui::Window::new("编码无法表示部分字符")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(400.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "文档「{name}」当前使用 {} 编码，其中包含该编码无法表示的字符（例如生僻字或 Emoji）。",
+                    pending.encoding.label()
+                ));
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("为避免静默丢失字符，请确认是否将文档转为 UTF-8 后再保存。")
+                        .color(spec.semantic.warn),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("转为 UTF-8 保存").clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("取消").clicked() {
+                        choice = Some(1);
+                    }
+                });
+            });
+        match choice {
+            Some(0) => {
+                self.pending_utf8_save = None;
+                let prev_encoding = self.docs[idx].encoding;
+                let prev_bom = self.docs[idx].has_bom;
+                self.docs[idx].encoding = TextEncoding::Utf8;
+                self.docs[idx].has_bom = false;
+                if self.write_doc(idx, pending.path) {
+                    self.finish_after_save(ctx, pending.after);
+                } else {
+                    self.docs[idx].encoding = prev_encoding;
+                    self.docs[idx].has_bom = prev_bom;
+                }
+            }
+            Some(_) => {
+                self.pending_utf8_save = None;
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn overwrite_save_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_overwrite_save.clone() else {
+            return;
+        };
+        let Some(idx) = self.idx_by_uid(pending.doc_uid) else {
+            self.pending_overwrite_save = None;
+            return;
+        };
+        let spec = theme::current(ctx);
+        let name = self.docs[idx].display_name();
+        let mut choice = None;
+        egui::Window::new("文件已被修改")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(400.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("文件「{name}」已被其他程序修改，仍要覆盖吗？"));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(pending.path.display().to_string())
+                        .small()
+                        .color(spec.muted_fg),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("若选择覆盖，磁盘上的外部修改将被永久替换。")
+                        .color(spec.semantic.warn),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("覆盖").clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("另存为…").clicked() {
+                        choice = Some(1);
+                    }
+                    if ui.button("取消").clicked() {
+                        choice = Some(2);
+                    }
+                });
+            });
+        match choice {
+            Some(0) => {
+                self.pending_overwrite_save = None;
+                if self.write_doc_inner(idx, pending.path, pending.after.clone(), false) {
+                    self.finish_after_save(ctx, pending.after);
+                }
+            }
+            Some(1) => {
+                self.pending_overwrite_save = None;
+                if self.save_doc_as_with_continuation(idx, pending.after.clone()) {
+                    self.finish_after_save(ctx, pending.after);
+                }
+            }
+            Some(_) => {
+                self.pending_overwrite_save = None;
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn error_dialog(&mut self, ctx: &egui::Context) {
+        let Some(msg) = self.error.clone() else { return };
+        egui::Window::new("错误")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(msg);
+                if ui.button("确定").clicked() {
+                    self.error = None;
+                }
+            });
+    }
+
+    pub(super) fn start_export_dialog(&mut self, ctx: &egui::Context, full_document: bool) {
+        let doc = self.doc();
+        let stem = doc
+            .path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map(|s| s.to_string_lossy().into_owned())
+            .or_else(|| doc.title_hint.clone())
+            .unwrap_or_else(|| "export".into());
+        let suffix = if full_document { ".html" } else { ".fragment.html" };
+        let default_name = format!("{stem}{suffix}");
+
+        let Some(picked) = rfd::FileDialog::new()
+            .add_filter("HTML 网页", &["html", "htm"])
+            .add_filter("所有文件", &["*"])
+            .set_file_name(default_name)
+            .save_file()
+        else {
+            return;
+        };
+
+        let out_path = winutil::clean_path(&picked);
+        let md = doc.text.clone();
+        let export_theme = if full_document && self.settings.export_follow_theme {
+            self.settings.theme
+        } else {
+            ThemeId::ZenHorizon
+        };
+        let opts = crate::export::ExportOptions {
+            full_document,
+            theme: export_theme,
+            embed_images_base64: full_document && self.settings.export_embed_images,
+            sanitize_raw_html: self.settings.export_sanitize_raw_html,
+            base_dir: doc.base_dir().map(Path::to_path_buf),
+            sup_sub: self.settings.sup_sub,
+            fallback_title: stem,
+        };
+        self.jobs.spawn(ctx.clone(), move || {
+            let report = crate::export::export_markdown_with_report(&md, &opts);
+            match std::fs::write(&out_path, report.html.as_bytes()) {
+                Ok(()) => crate::jobs::JobResult::ExportDone {
+                    path: out_path,
+                    failed_images: report.failed_images,
+                    removed_tags: report.removed_tags,
+                    removed_attrs: report.removed_attrs,
+                },
+                Err(e) => crate::jobs::JobResult::Failed(format!("导出 HTML 失败：{}\n{e}", out_path.display())),
+            }
+        });
+    }
+
+    pub(super) fn export_dialog_window(&mut self, ctx: &egui::Context) {
+        if !self.export_dialog_open {
+            return;
+        }
+        let mut open = self.export_dialog_open;
+        let mut do_export = false;
+        let mut cancel = false;
+
+        egui::Window::new("导出完整 HTML")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("页面配色").strong());
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.settings.export_follow_theme, true, "跟随当前主题");
+                    ui.radio_value(&mut self.settings.export_follow_theme, false, "固定为浅色主题（01 无界疾风）");
+                });
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("图片资源").strong());
+                ui.checkbox(&mut self.settings.export_embed_images, "将本地图片转为 Base64 内嵌到 HTML")
+                    .on_hover_text("开启后可生成单文件 HTML，方便离线分享；关闭则保留相对路径。");
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("安全过滤").strong());
+                ui.checkbox(&mut self.settings.export_sanitize_raw_html, "过滤文档中的原始 HTML")
+                    .on_hover_text("开启后在导出时移除 <script>、<iframe>、<svg> 等危险标签、on* 事件属性及不安全链接，并在导出提示中列出被移除项；默认关闭以保留存量文档中的合法内嵌 HTML。");
+                ui.add_space(10.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("选择保存路径并导出…").clicked() {
+                        do_export = true;
+                    }
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        self.export_dialog_open = open && !cancel && !do_export;
+        if do_export {
+            self.start_export_dialog(ctx, true);
+        }
+    }
+
+    pub(super) fn recovery_dialog_window(&mut self, ctx: &egui::Context) {
+        let backdrop_active = self.recovery_dialog_open && !self.settings_open && !self.shortcuts_ui.open;
+        dialog::paint_single_dialog_backdrop(ctx, dialog::recovery_dialog_id(), backdrop_active);
+
+        if !self.recovery_dialog_open || self.recovery_items.is_empty() {
+            if self.recovery_items.is_empty() {
+                self.recovery_dialog_open = false;
+            }
+            dialog::reset_dialog_drag_offset(ctx, dialog::recovery_dialog_id());
+            return;
+        }
+
+        enum RecoveryAction {
+            RestoreOne(usize),
+            DiscardOne(usize),
+            RestoreAll,
+            DiscardAll,
+        }
+
+        let mut open = self.recovery_dialog_open;
+        let mut action: Option<RecoveryAction> = None;
+        let spec = theme::current(ctx);
+        let now_unix = Settings::now_unix_secs();
+        let subtitle = format!("检测到 {} 个未正常退出的文档快照，请选择恢复或丢弃", self.recovery_items.len());
+
+        dialog::dialog_shell(
+            ctx,
+            dialog::recovery_dialog_id(),
+            600.0,
+            520.0,
+            "recovery_dialog_scroll",
+            "恢复未保存的文档",
+            &subtitle,
+            &mut open,
+            |ui, section| match section {
+                dialog::DialogSection::SubHeader => {}
+                dialog::DialogSection::Body => {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(16, 12))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 10.0;
+                            for (idx, item) in self.recovery_items.iter().enumerate() {
+                                let status_col = match item.disk_comparison {
+                                    DiskComparison::DiffersFromDisk => spec.semantic.warn,
+                                    DiskComparison::FileMissing | DiskComparison::DiskUnreadable => spec.semantic.error,
+                                    DiskComparison::MatchesDisk => spec.semantic.success,
+                                    DiskComparison::Unnamed => spec.accent,
+                                };
+                                let path_text = item
+                                    .meta
+                                    .path
+                                    .as_ref()
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_else(|| "未命名文档（无原文件路径）".to_string());
+                                let time_text = format!(
+                                    "上次备份：{}",
+                                    backup::format_snapshot_time(item.meta.timestamp_unix, now_unix)
+                                );
+
+                                let card_resp = egui::Frame::new()
+                                    .fill(spec.dialog.card_bg)
+                                    .stroke(Stroke::new(1.0, spec.dialog.card_border))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(14, 10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.push_id(("recovery_item", item.meta.uid, idx), |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(&item.meta.title)
+                                                        .size(13.5)
+                                                        .strong()
+                                                        .color(spec.strong_fg),
+                                                );
+                                                dialog::pill(ui, item.disk_comparison.label(), status_col);
+                                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                    if dialog::danger_button(ui, "丢弃", false).clicked() {
+                                                        action = Some(RecoveryAction::DiscardOne(idx));
+                                                    }
+                                                    if dialog::secondary_button(ui, "恢复").clicked() {
+                                                        action = Some(RecoveryAction::RestoreOne(idx));
+                                                    }
+                                                });
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.label(egui::RichText::new(path_text).size(12.0).color(spec.text_fg));
+                                            ui.add_space(2.0);
+                                            ui.label(egui::RichText::new(time_text).size(11.5).color(spec.muted_fg));
+                                        });
+                                    });
+                                if let Some(hi) = spec.dialog.glass_highlight {
+                                    let r = card_resp.response.rect;
+                                    ui.painter().hline(
+                                        (r.left() + 8.0)..=(r.right() - 8.0),
+                                        r.top() + 0.6,
+                                        Stroke::new(1.0, hi),
+                                    );
+                                }
+                            }
+                        });
+                }
+                dialog::DialogSection::Footer => {
+                    if dialog::danger_button(ui, "全部丢弃", false).clicked() {
+                        action = Some(RecoveryAction::DiscardAll);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if dialog::primary_button(ui, "全部恢复").clicked() {
+                            action = Some(RecoveryAction::RestoreAll);
+                        }
+                    });
+                }
+            },
+        );
+
+        self.recovery_dialog_open = open;
+        if let Some(act) = action {
+            match act {
+                RecoveryAction::RestoreOne(idx) => {
+                    if idx < self.recovery_items.len() {
+                        let item = self.recovery_items.remove(idx);
+                        self.restore_recovery_item(item);
+                    }
+                }
+                RecoveryAction::DiscardOne(idx) => {
+                    if idx < self.recovery_items.len() {
+                        let item = self.recovery_items.remove(idx);
+                        backup::delete_snapshot_files(&item.content_path, &item.meta_path);
+                    }
+                }
+                RecoveryAction::RestoreAll => {
+                    let items = std::mem::take(&mut self.recovery_items);
+                    for item in items {
+                        self.restore_recovery_item(item);
+                    }
+                }
+                RecoveryAction::DiscardAll => {
+                    let items = std::mem::take(&mut self.recovery_items);
+                    for item in items {
+                        backup::delete_snapshot_files(&item.content_path, &item.meta_path);
+                    }
+                }
+            }
+            if self.recovery_items.is_empty() {
+                self.recovery_dialog_open = false;
+            }
+        }
+        if !self.recovery_dialog_open {
+            dialog::reset_dialog_drag_offset(ctx, dialog::recovery_dialog_id());
+        }
+    }
+
+    pub(super) fn stats_popup_window(&mut self, ctx: &egui::Context) {
+        if !self.stats_popup_open || self.doc().is_special() {
+            return;
+        }
+        let mut open = self.stats_popup_open;
+        let doc = self.doc();
+        let (title_note, s) = match doc.stats.sel {
+            Some(sel) => ("当前选区", sel),
+            None => ("全文", doc.stats.full),
+        };
+        let ppp = ctx.pixels_per_point().max(1.0);
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let bot_occluded_pt =
+            window_frame::bottom_frame_occluded_px(self.use_system_titlebar_active, maximized, ppp) / ppp;
+        let popup_offset = [CHROME.stats_popup_offset[0], CHROME.stats_popup_offset[1] - bot_occluded_pt];
+        egui::Window::new("字数统计")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::RIGHT_BOTTOM, popup_offset)
+            .show(ctx, |ui| {
+                ui.weak(format!("统计范围：{title_note}（已排除 Front Matter）"));
+                ui.add_space(4.0);
+                egui::Grid::new("stats_detail_grid").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
+                    ui.label("总字数（中文 + 英文词）");
+                    ui.strong(stats::format_thousands(s.words));
+                    ui.end_row();
+                    ui.label("中日韩字符");
+                    ui.label(stats::format_thousands(s.cjk_chars));
+                    ui.end_row();
+                    ui.label("英文词数");
+                    ui.label(stats::format_thousands(s.en_words));
+                    ui.end_row();
+                    ui.label("字符数（含空格）");
+                    ui.label(stats::format_thousands(s.chars_with_spaces));
+                    ui.end_row();
+                    ui.label("字符数（不含空格）");
+                    ui.label(stats::format_thousands(s.chars_no_spaces));
+                    ui.end_row();
+                    ui.label("行数");
+                    ui.label(stats::format_thousands(s.lines));
+                    ui.end_row();
+                    ui.label("段落数");
+                    ui.label(stats::format_thousands(s.paragraphs));
+                    ui.end_row();
+                    ui.label("预计阅读时长");
+                    ui.label(stats::format_read_time(s.read_minutes, s.words));
+                    ui.end_row();
+                });
+                ui.separator();
+                ui.checkbox(&mut self.settings.stats_exclude_code, "排除代码块");
+                ui.checkbox(&mut self.settings.stats_exclude_syntax, "忽略 Markdown 标记");
+            });
+        self.stats_popup_open = open;
+    }
+}
