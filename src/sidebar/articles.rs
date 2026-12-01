@@ -4,12 +4,12 @@ use crate::sidebar::files::{is_markdown_file, natural_cmp, paths_eq};
 use crate::stats::strip_front_matter;
 use crate::theme;
 use crate::winutil;
-use eframe::egui::{self, pos2, vec2, CursorIcon, Rect, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, CursorIcon, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::SystemTime;
 
 const MAX_READ_BYTES: u64 = 8192;
@@ -140,15 +140,16 @@ fn read_article_head(path: &Path, root: &Path, modified: SystemTime) -> Option<A
         .strip_prefix(root)
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| path.display().to_string());
-    Some(ArticleItem { path: path.to_path_buf(), rel_path, title, summary, modified })
+    Some(ArticleItem {
+        path: path.to_path_buf(),
+        rel_path,
+        title,
+        summary,
+        modified,
+    })
 }
 
-fn walk_articles(
-    dir: &Path,
-    root: &Path,
-    prev: &ArticleCacheMap,
-    out_cache: &mut ArticleCacheMap,
-) {
+fn walk_articles(dir: &Path, root: &Path, prev: &ArticleCacheMap, out_cache: &mut ArticleCacheMap) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         let path = entry.path();
@@ -161,7 +162,10 @@ fn walk_articles(
             }
         } else if ft.is_file() && is_markdown_file(&path) {
             let clean = winutil::clean_path(&path);
-            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
             if let Some((cached_m, item)) = prev.get(&clean)
                 && *cached_m == mtime
             {
@@ -175,7 +179,11 @@ fn walk_articles(
 
 fn sort_items_slice(items: &mut [Arc<ArticleItem>], sort: SortMode) {
     match sort {
-        SortMode::ModifiedDesc => items.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| natural_cmp(&a.title, &b.title))),
+        SortMode::ModifiedDesc => items.sort_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| natural_cmp(&a.title, &b.title))
+        }),
         SortMode::TitleAsc => items.sort_by(|a, b| natural_cmp(&a.title, &b.title)),
     }
 }
@@ -214,8 +222,7 @@ impl ArticlesState {
             let scan_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut next_cache = HashMap::with_capacity(prev.len());
                 walk_articles(&root, &root, &prev, &mut next_cache);
-                let mut items: Vec<Arc<ArticleItem>> =
-                    next_cache.values().map(|(_, it)| Arc::clone(it)).collect();
+                let mut items: Vec<Arc<ArticleItem>> = next_cache.values().map(|(_, it)| Arc::clone(it)).collect();
                 sort_items_slice(&mut items, sort_mode);
                 ScanOutput {
                     root,
@@ -284,7 +291,11 @@ impl ArticlesState {
         }
 
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.search).desired_width(ui.available_width() - 62.0).hint_text("筛选文章…"));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .desired_width(ui.available_width() - 62.0)
+                    .hint_text("筛选文章…"),
+            );
             let sort_label = match self.sort {
                 SortMode::ModifiedDesc => "时间",
                 SortMode::TitleAsc => "标题",
@@ -306,60 +317,71 @@ impl ArticlesState {
         let mut open_path: Option<PathBuf> = None;
 
         let sc = &theme::current(ctx).sidebar;
-        egui::ScrollArea::vertical().id_salt("sidebar_articles_scroll").auto_shrink(false).show(ui, |ui| {
-            let mut shown = 0usize;
-            for item in &self.items {
-                if !query.is_empty()
-                    && !item.title.to_ascii_lowercase().contains(&query)
-                    && !item.summary.to_ascii_lowercase().contains(&query)
-                    && !item.rel_path.to_ascii_lowercase().contains(&query)
-                {
-                    continue;
+        egui::ScrollArea::vertical()
+            .id_salt("sidebar_articles_scroll")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let mut shown = 0usize;
+                for item in &self.items {
+                    if !query.is_empty()
+                        && !item.title.to_ascii_lowercase().contains(&query)
+                        && !item.summary.to_ascii_lowercase().contains(&query)
+                        && !item.rel_path.to_ascii_lowercase().contains(&query)
+                    {
+                        continue;
+                    }
+                    shown += 1;
+                    let selected = active_path.is_some_and(|p| paths_eq(p, &item.path));
+                    let bg = if selected {
+                        sc.active_bg
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
+                    let stroke = if selected {
+                        Stroke::new(1.0, sc.border)
+                    } else {
+                        Stroke::NONE
+                    };
+                    let card_resp = egui::Frame::new()
+                        .fill(bg)
+                        .stroke(stroke)
+                        .corner_radius(5)
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.strong(&item.title);
+                            if !item.summary.is_empty() {
+                                ui.add(egui::Label::new(egui::RichText::new(&item.summary).small().weak()).truncate());
+                            }
+                            ui.weak(egui::RichText::new(&item.rel_path).small());
+                        })
+                        .response;
+                    if selected {
+                        let r = card_resp.rect;
+                        let bar_x = ui.max_rect().left() - 10.0;
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(pos2(bar_x, r.top() + 4.0), vec2(2.0, (r.height() - 8.0).max(10.0))),
+                            1.0,
+                            sc.active_bar,
+                        );
+                    }
+                    let resp = card_resp.interact(Sense::click());
+                    if resp.hovered() && !selected {
+                        ui.painter()
+                            .rect_stroke(resp.rect, 5.0, Stroke::new(1.0, sc.border), StrokeKind::Inside);
+                    }
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        open_path = Some(item.path.clone());
+                    }
+                    ui.add_space(4.0);
                 }
-                shown += 1;
-                let selected = active_path.is_some_and(|p| paths_eq(p, &item.path));
-                let bg = if selected { sc.active_bg } else { egui::Color32::TRANSPARENT };
-                let stroke = if selected { Stroke::new(1.0, sc.border) } else { Stroke::NONE };
-                let card_resp = egui::Frame::new()
-                    .fill(bg)
-                    .stroke(stroke)
-                    .corner_radius(5)
-                    .inner_margin(egui::Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.strong(&item.title);
-                        if !item.summary.is_empty() {
-                            ui.add(egui::Label::new(egui::RichText::new(&item.summary).small().weak()).truncate());
-                        }
-                        ui.weak(egui::RichText::new(&item.rel_path).small());
-                    })
-                    .response;
-                if selected {
-                    let r = card_resp.rect;
-                    let bar_x = ui.max_rect().left() - 10.0;
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(pos2(bar_x, r.top() + 4.0), vec2(2.0, (r.height() - 8.0).max(10.0))),
-                        1.0,
-                        sc.active_bar,
-                    );
+                if shown == 0 && self.scan_rx.is_none() {
+                    ui.weak("没有匹配的 Markdown 文章");
                 }
-                let resp = card_resp.interact(Sense::click());
-                if resp.hovered() && !selected {
-                    ui.painter()
-                        .rect_stroke(resp.rect, 5.0, Stroke::new(1.0, sc.border), StrokeKind::Inside);
-                }
-                if resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if resp.clicked() {
-                    open_path = Some(item.path.clone());
-                }
-                ui.add_space(4.0);
-            }
-            if shown == 0 && self.scan_rx.is_none() {
-                ui.weak("没有匹配的 Markdown 文章");
-            }
-        });
+            });
 
         open_path.map(ArticlesAction::OpenFile)
     }

@@ -57,7 +57,11 @@ pub fn percent_encode_md_url(raw: &str) -> String {
 
 /// 在 `dir` 中生成不与现有文件冲突的目标文件名与完整路径，重名时自动追加 `_1`、`_2`...。
 pub fn unique_dest_path(dir: &Path, file_name: &str) -> (String, PathBuf) {
-    let base_name = if file_name.trim().is_empty() { "asset" } else { file_name };
+    let base_name = if file_name.trim().is_empty() {
+        "asset"
+    } else {
+        file_name
+    };
     let first = dir.join(base_name);
     if std::fs::symlink_metadata(&first).is_err() {
         return (base_name.to_string(), first);
@@ -69,10 +73,7 @@ pub fn unique_dest_path(dir: &Path, file_name: &str) -> (String, PathBuf) {
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or(base_name);
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .filter(|e| !e.is_empty());
+    let ext = p.extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty());
 
     let mut idx = 1u32;
     loop {
@@ -267,8 +268,7 @@ struct Migrator<'a> {
 
 impl<'a> Migrator<'a> {
     fn try_migrate_url(&mut self, raw_url: &str, is_html: bool) -> Option<String> {
-        let src_clean =
-            resolve_temp_asset_path(raw_url, is_html, self.temp_clean, self.temp_canon, self.assets_dir)?;
+        let src_clean = resolve_temp_asset_path(raw_url, is_html, self.temp_clean, self.temp_canon, self.assets_dir)?;
         let key = src_clean.to_string_lossy().to_ascii_lowercase();
         if let Some(existing_url) = self.mapped.get(&key) {
             return Some(existing_url.clone());
@@ -572,10 +572,7 @@ fn split_md_dest_and_title(inner: &str) -> (&str, &str) {
                     backslashes += 1;
                     j -= 1;
                 }
-                if backslashes.is_multiple_of(2)
-                    && i > 0
-                    && bytes[i - 1].is_ascii_whitespace()
-                {
+                if backslashes.is_multiple_of(2) && i > 0 && bytes[i - 1].is_ascii_whitespace() {
                     let before_ws = trimmed_end[..i].trim_end();
                     if !before_ws.is_empty() {
                         let split_at = before_ws.len();
@@ -595,21 +592,19 @@ fn parse_html_media_tag_at(md: &str, start: usize, migrator: &mut Migrator<'_>) 
         return None;
     }
     let rest = &md[start + 1..];
-    let tag_len = ["img", "video", "audio", "source"]
-        .iter()
-        .find_map(|tag| {
-            let prefix = rest.get(..tag.len())?;
-            if prefix.eq_ignore_ascii_case(tag)
-                && rest
-                    .as_bytes()
-                    .get(tag.len())
-                    .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
-            {
-                Some(tag.len())
-            } else {
-                None
-            }
-        })?;
+    let tag_len = ["img", "video", "audio", "source"].iter().find_map(|tag| {
+        let prefix = rest.get(..tag.len())?;
+        if prefix.eq_ignore_ascii_case(tag)
+            && rest
+                .as_bytes()
+                .get(tag.len())
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+        {
+            Some(tag.len())
+        } else {
+            None
+        }
+    })?;
 
     let mut pos = start + 1 + tag_len;
     let mut in_quote: Option<u8> = None;
@@ -774,16 +769,13 @@ pub fn classify_drop_file(path: &Path, is_dir: bool) -> DropFileKind {
     };
     match ext.as_str() {
         "html" | "htm" => DropFileKind::Html,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" => {
-            DropFileKind::Asset(AssetKind::Image)
-        }
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" => DropFileKind::Asset(AssetKind::Image),
         _ => match detect_media_kind(&format!("f.{ext}")) {
             Some(MediaKind::Video) => DropFileKind::Asset(AssetKind::Video),
             Some(MediaKind::Audio) => DropFileKind::Asset(AssetKind::Audio),
             None => match ext.as_str() {
-                "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdx" | "txt" | "text"
-                | "log" | "json" | "toml" | "yaml" | "yml" | "csv" | "xml" | "ini" | "cfg"
-                | "conf" => DropFileKind::TextDocument,
+                "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdx" | "txt" | "text" | "log" | "json" | "toml"
+                | "yaml" | "yml" | "csv" | "xml" | "ini" | "cfg" | "conf" => DropFileKind::TextDocument,
                 _ => DropFileKind::Unsupported,
             },
         },
@@ -945,8 +937,16 @@ mod tests {
         assert!(report.text.contains("![尖括号](assets/c.webp)"));
         assert!(report.text.contains("![撇号](assets/alice%27s.png)"));
         assert!(report.text.contains("![反斜杠括号](assets/%281%29.png)"));
-        assert!(report.text.contains("<img src=\"assets/a.png\" width=\"120\" alt=\"复用\">"));
-        assert!(report.text.contains("<video src='assets/clip.mp4' title='视频' controls></video>"));
+        assert!(
+            report
+                .text
+                .contains("<img src=\"assets/a.png\" width=\"120\" alt=\"复用\">")
+        );
+        assert!(
+            report
+                .text
+                .contains("<video src='assets/clip.mp4' title='视频' controls></video>")
+        );
 
         // 原临时文件应已移走，目标目录应存在新文件
         for f in [&f_slash, &f_back, &f_space, &f_html, &f_angle, &f_apos, &f_back_paren] {
@@ -984,7 +984,10 @@ mod tests {
         assert!(report.text.contains("![p2](assets/paste_2.png)"));
         assert_eq!(std::fs::read(existing_assets.join("paste.png")).unwrap(), b"old0");
         assert_eq!(std::fs::read(existing_assets.join("paste_1.png")).unwrap(), b"old1");
-        assert_eq!(std::fs::read(existing_assets.join("paste_2.png")).unwrap(), b"new-paste");
+        assert_eq!(
+            std::fs::read(existing_assets.join("paste_2.png")).unwrap(),
+            b"new-paste"
+        );
     }
 
     #[test]
@@ -1021,7 +1024,11 @@ mod tests {
         assert!(report.text.contains("![外链](https://example.com/pic.png)"));
         assert!(report.text.contains("![有效临时](assets/ok.png)"));
         assert!(report.text.contains(&format!("![缺失临时]({missing_url})")));
-        assert!(report.text.contains(&format!("<img data-src=\"{ok_url}\" src=\"assets/keep.png\">")));
+        assert!(
+            report
+                .text
+                .contains(&format!("<img data-src=\"{ok_url}\" src=\"assets/keep.png\">"))
+        );
         assert!(report.text.contains(&format!("`![行内代码]({missing_url})`")));
         assert!(report.text.contains(&format!("![围栏代码块]({missing_url})")));
 
@@ -1058,7 +1065,10 @@ mod tests {
 
     #[test]
     fn classify_drop_file_covers_dirs_html_images_media_text_and_unsupported() {
-        assert_eq!(classify_drop_file(Path::new(r"C:\workspace"), true), DropFileKind::Directory);
+        assert_eq!(
+            classify_drop_file(Path::new(r"C:\workspace"), true),
+            DropFileKind::Directory
+        );
         assert_eq!(classify_drop_file(Path::new("page.HTML"), false), DropFileKind::Html);
         assert_eq!(classify_drop_file(Path::new("page.htm"), false), DropFileKind::Html);
 

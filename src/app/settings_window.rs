@@ -16,8 +16,16 @@ impl MdApp {
         }
         let mut open = self.settings_open;
         let mut fonts_changed = false;
-        let all_fonts = self.font_catalog.as_ref().map(FontCatalog::all_names).unwrap_or_default();
-        let mono_fonts = self.font_catalog.as_ref().map(FontCatalog::mono_names).unwrap_or_default();
+        let all_fonts = self
+            .font_catalog
+            .as_ref()
+            .map(FontCatalog::all_names)
+            .unwrap_or_default();
+        let mono_fonts = self
+            .font_catalog
+            .as_ref()
+            .map(FontCatalog::mono_names)
+            .unwrap_or_default();
         let scanning = self.font_scan_rx.is_some();
         let spec = theme::current(ctx);
 
@@ -120,12 +128,20 @@ impl MdApp {
 
                             // 2. 字体
                             let font_count_note = (!scanning)
-                                .then(|| self.font_catalog.as_ref().map(|c| format!("共 {} 个字体族", c.families.len())))
+                                .then(|| {
+                                    self.font_catalog
+                                        .as_ref()
+                                        .map(|c| format!("共 {} 个字体族", c.families.len()))
+                                })
                                 .flatten();
                             dialog::section_card(ui, "字体", font_count_note.as_deref(), |ui| {
                                 ui.spacing_mut().item_spacing.y = 4.0;
                                 if scanning {
-                                    ui.label(egui::RichText::new("正在后台扫描系统字体…").size(12.5).color(spec.muted_fg));
+                                    ui.label(
+                                        egui::RichText::new("正在后台扫描系统字体…")
+                                            .size(12.5)
+                                            .color(spec.muted_fg),
+                                    );
                                 } else if self.font_catalog.is_some() {
                                     dialog::setting_row(ui, "筛选字体", |ui| {
                                         dialog::search_input(
@@ -143,11 +159,18 @@ impl MdApp {
                                     if filter.is_empty() {
                                         src.to_vec()
                                     } else {
-                                        src.iter().filter(|n| n.to_ascii_lowercase().contains(&filter)).cloned().collect()
+                                        src.iter()
+                                            .filter(|n| n.to_ascii_lowercase().contains(&filter))
+                                            .cloned()
+                                            .collect()
                                     }
                                 };
                                 let filtered_all = filter_list(&all_fonts);
-                                let filtered_mono = if mono_fonts.is_empty() { &filtered_all } else { &filter_list(&mono_fonts) };
+                                let filtered_mono = if mono_fonts.is_empty() {
+                                    &filtered_all
+                                } else {
+                                    &filter_list(&mono_fonts)
+                                };
 
                                 dialog::setting_row(ui, "预览正文字体", |ui| {
                                     fonts_changed |= font_combo(
@@ -404,9 +427,11 @@ impl MdApp {
                                 ui.horizontal(|ui| {
                                     ui.add_space(6.0);
                                     ui.label(
-                                        egui::RichText::new("默认 30 秒，设为 0 表示关闭；仅在有未保存改动时于后台生成崩溃恢复快照")
-                                            .size(11.5)
-                                            .color(spec.muted_fg),
+                                        egui::RichText::new(
+                                            "默认 30 秒，设为 0 表示关闭；仅在有未保存改动时于后台生成崩溃恢复快照",
+                                        )
+                                        .size(11.5)
+                                        .color(spec.muted_fg),
                                     );
                                 });
                             });
@@ -482,9 +507,7 @@ impl MdApp {
         }
         if let Some(z) = zoom_to_apply {
             ctx.set_zoom_factor(z);
-        } else if !ctx.input(|i| i.pointer.primary_down())
-            && (ctx.zoom_factor() - self.settings.ui_zoom).abs() > 1e-4
-        {
+        } else if !ctx.input(|i| i.pointer.primary_down()) && (ctx.zoom_factor() - self.settings.ui_zoom).abs() > 1e-4 {
             ctx.set_zoom_factor(self.settings.ui_zoom);
         }
         if self.settings.use_system_titlebar != prev_sys_titlebar {
@@ -514,13 +537,7 @@ impl MdApp {
     }
 }
 
-fn font_combo(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    selected: &mut String,
-    names: &[String],
-    default_label: &str,
-) -> bool {
+fn font_combo(ui: &mut egui::Ui, id_salt: &str, selected: &mut String, names: &[String], default_label: &str) -> bool {
     let mut changed = false;
     let display = if selected.is_empty() {
         default_label.to_string()

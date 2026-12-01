@@ -174,9 +174,7 @@ impl MdApp {
     }
 
     pub(super) fn poll_active_doc_timer(&mut self, ctx: &egui::Context) {
-        let active_has_disk = !self.doc().is_special()
-            && self.doc().path.is_some()
-            && self.doc().disk_state.is_some();
+        let active_has_disk = !self.doc().is_special() && self.doc().path.is_some() && self.doc().disk_state.is_some();
         if !active_has_disk {
             return;
         }
@@ -194,7 +192,9 @@ impl MdApp {
     pub(super) fn poll_disk_watch(&mut self, ctx: &egui::Context) {
         let (outcomes, rechecks) = self.disk_watch.poll();
         for outcome in outcomes {
-            let Some(idx) = self.idx_by_uid(outcome.doc_uid) else { continue };
+            let Some(idx) = self.idx_by_uid(outcome.doc_uid) else {
+                continue;
+            };
             let same_path = self.docs[idx]
                 .path
                 .as_ref()
@@ -212,9 +212,7 @@ impl MdApp {
                     if let Some(st) = refreshed_state {
                         self.docs[idx].disk_state = Some(st);
                     }
-                    if clear_external_status
-                        && !matches!(self.docs[idx].external_status, ExternalFileStatus::Synced)
-                    {
+                    if clear_external_status && !matches!(self.docs[idx].external_status, ExternalFileStatus::Synced) {
                         self.docs[idx].external_status = ExternalFileStatus::Synced;
                         self.docs[idx].deleted_banner_dismissed = false;
                     }
@@ -293,7 +291,10 @@ impl MdApp {
                     timestamp_unix: now_unix,
                     pid,
                 };
-                self.backup.enqueue_write(SnapshotJob { meta, text: doc.text.clone() });
+                self.backup.enqueue_write(SnapshotJob {
+                    meta,
+                    text: doc.text.clone(),
+                });
                 doc.last_backed_up_version = Some(doc.version);
             }
         }
@@ -305,7 +306,8 @@ impl MdApp {
         let existing_path = item.meta.path.as_ref().filter(|p| p.is_file()).cloned();
         let (target_path, disk_state) = if let Some(ref p) = existing_path {
             let clean = winutil::clean_path(p);
-            let ds = match std::fs::metadata(&clean).and_then(|m| std::fs::read(&clean).map(|b| (m.modified().ok(), b))) {
+            let ds = match std::fs::metadata(&clean).and_then(|m| std::fs::read(&clean).map(|b| (m.modified().ok(), b)))
+            {
                 Ok((mtime, bytes)) => Some(disk_watch::disk_state_from_parts(mtime, &bytes)),
                 Err(_) => None,
             };
@@ -346,7 +348,10 @@ impl MdApp {
                 pid: self.backup.pid(),
             };
             doc.last_backed_up_version = Some(doc.version);
-            SnapshotJob { meta, text: doc.text.clone() }
+            SnapshotJob {
+                meta,
+                text: doc.text.clone(),
+            }
         });
 
         if let Some(ref p) = target_path

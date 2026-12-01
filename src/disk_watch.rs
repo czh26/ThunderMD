@@ -2,8 +2,8 @@
 
 use crate::encoding::{self, DecodeError, DecodedText};
 use eframe::egui;
-use std::collections::{HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,9 @@ pub struct DiskState {
 pub enum ExternalFileStatus {
     #[default]
     Synced,
-    Modified { disk: DiskState },
+    Modified {
+        disk: DiskState,
+    },
     Deleted,
 }
 
@@ -119,7 +121,9 @@ pub fn decide_external_change(probe: DiskProbe, doc_dirty: bool, auto_reload: bo
 /// 将探测分类映射为保存前决策。
 pub fn pre_save_from_probe(probe: DiskProbe) -> PreSaveDecision {
     match probe {
-        DiskProbe::Unchanged { .. } => PreSaveDecision::Proceed { recreate_deleted: false },
+        DiskProbe::Unchanged { .. } => PreSaveDecision::Proceed {
+            recreate_deleted: false,
+        },
         DiskProbe::Deleted => PreSaveDecision::Proceed { recreate_deleted: true },
         DiskProbe::Modified(disk) => PreSaveDecision::ConfirmOverwrite(disk),
     }
@@ -129,7 +133,9 @@ pub fn pre_save_from_probe(probe: DiskProbe) -> PreSaveDecision {
 #[allow(dead_code)]
 pub fn decide_pre_save(recorded: Option<&DiskState>, current: Option<DiskState>) -> PreSaveDecision {
     let Some(rec) = recorded else {
-        return PreSaveDecision::Proceed { recreate_deleted: false };
+        return PreSaveDecision::Proceed {
+            recreate_deleted: false,
+        };
     };
     pre_save_from_probe(classify_disk_state(rec, current))
 }
@@ -193,10 +199,14 @@ pub fn probe_file(
 /// 保存前即时探测磁盘，决定直接写盘（含删后重建）还是弹窗确认覆盖。
 pub fn probe_file_for_pre_save(path: &Path, recorded: Option<&DiskState>) -> PreSaveDecision {
     let Some(rec) = recorded else {
-        return PreSaveDecision::Proceed { recreate_deleted: false };
+        return PreSaveDecision::Proceed {
+            recreate_deleted: false,
+        };
     };
     let Some((probe, _)) = probe_file(path, rec, false, false) else {
-        return PreSaveDecision::Proceed { recreate_deleted: false };
+        return PreSaveDecision::Proceed {
+            recreate_deleted: false,
+        };
     };
     pre_save_from_probe(probe)
 }
@@ -340,18 +350,35 @@ mod tests {
     fn decide_external_change_covers_all_combinations() {
         let t1 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
         let t2 = SystemTime::UNIX_EPOCH + Duration::from_secs(200);
-        let modified = DiskState { mtime: Some(t2), len: 12, content_hash: 999 };
-        let refreshed = DiskState { mtime: Some(t1), len: 10, content_hash: 111 };
+        let modified = DiskState {
+            mtime: Some(t2),
+            len: 12,
+            content_hash: 999,
+        };
+        let refreshed = DiskState {
+            mtime: Some(t1),
+            len: 10,
+            content_hash: 111,
+        };
 
         // 1. Unchanged（无刷新）
         for dirty in [false, true] {
             for auto_reload in [false, true] {
                 assert_eq!(
                     decide_external_change(DiskProbe::Unchanged { refreshed: None }, dirty, auto_reload),
-                    ExternalChangeAction::None { refreshed_state: None, clear_external_status: true }
+                    ExternalChangeAction::None {
+                        refreshed_state: None,
+                        clear_external_status: true
+                    }
                 );
                 assert_eq!(
-                    decide_external_change(DiskProbe::Unchanged { refreshed: Some(refreshed) }, dirty, auto_reload),
+                    decide_external_change(
+                        DiskProbe::Unchanged {
+                            refreshed: Some(refreshed)
+                        },
+                        dirty,
+                        auto_reload
+                    ),
                     ExternalChangeAction::None {
                         refreshed_state: Some(refreshed),
                         clear_external_status: true,
@@ -393,22 +420,37 @@ mod tests {
     fn decide_pre_save_covers_all_combinations() {
         let t1 = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(10));
         let t2 = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(20));
-        let rec = DiskState { mtime: t1, len: 5, content_hash: 42 };
+        let rec = DiskState {
+            mtime: t1,
+            len: 5,
+            content_hash: 42,
+        };
 
-        assert_eq!(decide_pre_save(None, None), PreSaveDecision::Proceed { recreate_deleted: false });
+        assert_eq!(
+            decide_pre_save(None, None),
+            PreSaveDecision::Proceed {
+                recreate_deleted: false
+            }
+        );
         assert_eq!(
             decide_pre_save(None, Some(rec)),
-            PreSaveDecision::Proceed { recreate_deleted: false }
+            PreSaveDecision::Proceed {
+                recreate_deleted: false
+            }
         );
         assert_eq!(
             decide_pre_save(Some(&rec), Some(rec)),
-            PreSaveDecision::Proceed { recreate_deleted: false }
+            PreSaveDecision::Proceed {
+                recreate_deleted: false
+            }
         );
         // mtime 变了但长度与内容哈希不变 -> 仍可直接保存
         let same_content = DiskState { mtime: t2, ..rec };
         assert_eq!(
             decide_pre_save(Some(&rec), Some(same_content)),
-            PreSaveDecision::Proceed { recreate_deleted: false }
+            PreSaveDecision::Proceed {
+                recreate_deleted: false
+            }
         );
         // 磁盘已删除 -> 允许按原路径重建
         assert_eq!(
@@ -416,7 +458,11 @@ mod tests {
             PreSaveDecision::Proceed { recreate_deleted: true }
         );
         // 磁盘内容或长度变化 -> 必须弹窗确认覆盖
-        let newer = DiskState { mtime: t2, len: 8, content_hash: 77 };
+        let newer = DiskState {
+            mtime: t2,
+            len: 8,
+            content_hash: 77,
+        };
         assert_eq!(
             decide_pre_save(Some(&rec), Some(newer)),
             PreSaveDecision::ConfirmOverwrite(newer)
@@ -441,7 +487,9 @@ mod tests {
         let (probe, decoded) = probe_file(&path, &rec, true, true).unwrap();
         assert!(decoded.is_none());
         match probe {
-            DiskProbe::Unchanged { refreshed: Some(new_state) } => {
+            DiskProbe::Unchanged {
+                refreshed: Some(new_state),
+            } => {
                 assert_eq!(new_state.content_hash, rec.content_hash);
                 assert_eq!(new_state.len, rec.len);
                 assert_ne!(new_state.mtime, rec.mtime);
@@ -452,7 +500,10 @@ mod tests {
         let action = decide_external_change(probe, true, false);
         assert!(matches!(
             action,
-            ExternalChangeAction::None { refreshed_state: Some(_), clear_external_status: true }
+            ExternalChangeAction::None {
+                refreshed_state: Some(_),
+                clear_external_status: true
+            }
         ));
     }
 
@@ -473,11 +524,16 @@ mod tests {
         assert_eq!(probe_fast, DiskProbe::Unchanged { refreshed: None });
         assert_eq!(
             decide_external_change(probe_fast, false, true),
-            ExternalChangeAction::None { refreshed_state: None, clear_external_status: true }
+            ExternalChangeAction::None {
+                refreshed_state: None,
+                clear_external_status: true
+            }
         );
         assert_eq!(
             probe_file_for_pre_save(&path, Some(&state2)),
-            PreSaveDecision::Proceed { recreate_deleted: false }
+            PreSaveDecision::Proceed {
+                recreate_deleted: false
+            }
         );
     }
 

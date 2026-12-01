@@ -106,7 +106,14 @@ impl MdApp {
 
                         match spec.divider {
                             DividerStyle::Dotted { color, step } => {
-                                theme::paint_dotted_vline(ui.painter(), mid_x, avail.top(), avail.bottom(), color, step);
+                                theme::paint_dotted_vline(
+                                    ui.painter(),
+                                    mid_x,
+                                    avail.top(),
+                                    avail.bottom(),
+                                    color,
+                                    step,
+                                );
                             }
                             DividerStyle::Solid(color) => {
                                 ui.painter().vline(mid_x, avail.y_range(), Stroke::new(1.0, color));
@@ -159,7 +166,14 @@ impl MdApp {
         let actions = {
             let pending_imgs = &self.pending_image_saves;
             let doc = &mut self.docs[self.active];
-            let pcfg = ParseConfig { theme, font_size, line_height, para_spacing, opts: &opts, immediate: true };
+            let pcfg = ParseConfig {
+                theme,
+                font_size,
+                line_height,
+                para_spacing,
+                opts: &opts,
+                immediate: true,
+            };
             doc.ensure_parsed(&ctx, &pcfg);
             let base = doc.base_dir().map(Path::to_path_buf);
             if let Some((parsed_doc, th, key)) = doc.parsed.get() {

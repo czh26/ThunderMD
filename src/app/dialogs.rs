@@ -113,8 +113,10 @@ impl MdApp {
                 }
             }
             ConfirmAction::CloseBatch(uids) => {
-                let names: Vec<String> =
-                    uids.iter().filter_map(|&u| self.idx_by_uid(u).map(|i| self.docs[i].display_name())).collect();
+                let names: Vec<String> = uids
+                    .iter()
+                    .filter_map(|&u| self.idx_by_uid(u).map(|i| self.docs[i].display_name()))
+                    .collect();
                 if names.is_empty() {
                     self.confirm = None;
                     return;
@@ -162,8 +164,12 @@ impl MdApp {
                 }
             }
             ConfirmAction::Quit => {
-                let dirty_list: Vec<(u64, String)> =
-                    self.docs.iter().filter(|d| d.dirty).map(|d| (d.uid, d.display_name())).collect();
+                let dirty_list: Vec<(u64, String)> = self
+                    .docs
+                    .iter()
+                    .filter(|d| d.dirty)
+                    .map(|d| (d.uid, d.display_name()))
+                    .collect();
                 if dirty_list.is_empty() {
                     self.confirm = None;
                     self.allow_close = true;
@@ -230,7 +236,9 @@ impl MdApp {
             .default_width(420.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!("文件「{name}」既不是合法的 UTF-8 / UTF-16，也不是可识别的 GBK 文本。"));
+                ui.label(format!(
+                    "文件「{name}」既不是合法的 UTF-8 / UTF-16，也不是可识别的 GBK 文本。"
+                ));
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(path.display().to_string())
@@ -392,10 +400,7 @@ impl MdApp {
                         .color(spec.muted_fg),
                 );
                 ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new("若选择覆盖，磁盘上的外部修改将被永久替换。")
-                        .color(spec.semantic.warn),
-                );
+                ui.label(egui::RichText::new("若选择覆盖，磁盘上的外部修改将被永久替换。").color(spec.semantic.warn));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui.button("覆盖").clicked() {
@@ -564,7 +569,10 @@ impl MdApp {
         let mut action: Option<RecoveryAction> = None;
         let spec = theme::current(ctx);
         let now_unix = Settings::now_unix_secs();
-        let subtitle = format!("检测到 {} 个未正常退出的文档快照，请选择恢复或丢弃", self.recovery_items.len());
+        let subtitle = format!(
+            "检测到 {} 个未正常退出的文档快照，请选择恢复或丢弃",
+            self.recovery_items.len()
+        );
 
         dialog::dialog_shell(
             ctx,
@@ -706,7 +714,10 @@ impl MdApp {
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let bot_occluded_pt =
             window_frame::bottom_frame_occluded_px(self.use_system_titlebar_active, maximized, ppp) / ppp;
-        let popup_offset = [CHROME.stats_popup_offset[0], CHROME.stats_popup_offset[1] - bot_occluded_pt];
+        let popup_offset = [
+            CHROME.stats_popup_offset[0],
+            CHROME.stats_popup_offset[1] - bot_occluded_pt,
+        ];
         egui::Window::new("字数统计")
             .open(&mut open)
             .collapsible(false)
@@ -715,32 +726,35 @@ impl MdApp {
             .show(ctx, |ui| {
                 ui.weak(format!("统计范围：{title_note}（已排除 Front Matter）"));
                 ui.add_space(4.0);
-                egui::Grid::new("stats_detail_grid").num_columns(2).spacing([24.0, 4.0]).show(ui, |ui| {
-                    ui.label("总字数（中文 + 英文词）");
-                    ui.strong(stats::format_thousands(s.words));
-                    ui.end_row();
-                    ui.label("中日韩字符");
-                    ui.label(stats::format_thousands(s.cjk_chars));
-                    ui.end_row();
-                    ui.label("英文词数");
-                    ui.label(stats::format_thousands(s.en_words));
-                    ui.end_row();
-                    ui.label("字符数（含空格）");
-                    ui.label(stats::format_thousands(s.chars_with_spaces));
-                    ui.end_row();
-                    ui.label("字符数（不含空格）");
-                    ui.label(stats::format_thousands(s.chars_no_spaces));
-                    ui.end_row();
-                    ui.label("行数");
-                    ui.label(stats::format_thousands(s.lines));
-                    ui.end_row();
-                    ui.label("段落数");
-                    ui.label(stats::format_thousands(s.paragraphs));
-                    ui.end_row();
-                    ui.label("预计阅读时长");
-                    ui.label(stats::format_read_time(s.read_minutes, s.words));
-                    ui.end_row();
-                });
+                egui::Grid::new("stats_detail_grid")
+                    .num_columns(2)
+                    .spacing([24.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("总字数（中文 + 英文词）");
+                        ui.strong(stats::format_thousands(s.words));
+                        ui.end_row();
+                        ui.label("中日韩字符");
+                        ui.label(stats::format_thousands(s.cjk_chars));
+                        ui.end_row();
+                        ui.label("英文词数");
+                        ui.label(stats::format_thousands(s.en_words));
+                        ui.end_row();
+                        ui.label("字符数（含空格）");
+                        ui.label(stats::format_thousands(s.chars_with_spaces));
+                        ui.end_row();
+                        ui.label("字符数（不含空格）");
+                        ui.label(stats::format_thousands(s.chars_no_spaces));
+                        ui.end_row();
+                        ui.label("行数");
+                        ui.label(stats::format_thousands(s.lines));
+                        ui.end_row();
+                        ui.label("段落数");
+                        ui.label(stats::format_thousands(s.paragraphs));
+                        ui.end_row();
+                        ui.label("预计阅读时长");
+                        ui.label(stats::format_read_time(s.read_minutes, s.words));
+                        ui.end_row();
+                    });
                 ui.separator();
                 ui.checkbox(&mut self.settings.stats_exclude_code, "排除代码块");
                 ui.checkbox(&mut self.settings.stats_exclude_syntax, "忽略 Markdown 标记");

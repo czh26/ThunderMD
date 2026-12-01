@@ -4,12 +4,12 @@ pub mod articles;
 pub mod files;
 pub mod outline;
 
-use crate::markdown::{bold_family, Heading};
+use crate::markdown::{Heading, bold_family};
 use crate::settings::SidebarTab;
 use crate::theme::{self, SIDEBAR_DEFAULT_W, SIDEBAR_HEADER_H};
 use crate::winutil;
 use articles::{ArticlesAction, ArticlesState};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Rect, Sense, Stroke};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Frame, Margin, Rect, Sense, Stroke, pos2, vec2};
 use files::{FilesAction, FilesState};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use outline::OutlineState;
@@ -244,7 +244,10 @@ impl SidebarState {
                     ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_HEADER_H), Sense::hover());
                 let compact_sb = hdr_rect.width() < 185.0;
                 let folder_rect = Rect::from_min_size(
-                    pos2(hdr_rect.right() - if compact_sb { 28.0 } else { 32.0 }, hdr_rect.top() + 5.0),
+                    pos2(
+                        hdr_rect.right() - if compact_sb { 28.0 } else { 32.0 },
+                        hdr_rect.top() + 5.0,
+                    ),
                     vec2(24.0, 24.0),
                 );
                 let folder_resp = ui.interact(folder_rect, ui.make_persistent_id("sb_open_folder"), Sense::click());
@@ -257,7 +260,11 @@ impl SidebarState {
                     Align2::CENTER_CENTER,
                     "📂",
                     FontId::proportional(13.5),
-                    if folder_resp.hovered() { sc.strong_fg } else { sc.muted_fg },
+                    if folder_resp.hovered() {
+                        sc.strong_fg
+                    } else {
+                        sc.muted_fg
+                    },
                 );
                 if folder_resp.on_hover_text("打开文件夹…").clicked() {
                     action = Some(SidebarAction::OpenFolder);
@@ -311,10 +318,16 @@ impl SidebarState {
                     x += w + tab_gap;
                 }
 
-                ui.painter().hline(hdr_rect.x_range(), hdr_rect.bottom() - 0.5, Stroke::new(1.0, sc.border));
+                ui.painter()
+                    .hline(hdr_rect.x_range(), hdr_rect.bottom() - 0.5, Stroke::new(1.0, sc.border));
 
                 Frame::new()
-                    .inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 8 })
+                    .inner_margin(Margin {
+                        left: 10,
+                        right: 10,
+                        top: 8,
+                        bottom: 8,
+                    })
                     .show(ui, |ui| match tab {
                         SidebarTab::Files => {
                             if let Some(act) = self.files.ui(ui, ctx, active_path) {
@@ -347,12 +360,18 @@ impl SidebarState {
 
         let panel_rect = panel_resp.response.rect;
         if sc.outer_border != Color32::TRANSPARENT {
-            ui.painter()
-                .vline(panel_rect.right() - 0.5, panel_rect.y_range(), Stroke::new(1.0, sc.outer_border));
+            ui.painter().vline(
+                panel_rect.right() - 0.5,
+                panel_rect.y_range(),
+                Stroke::new(1.0, sc.outer_border),
+            );
         }
         if let theme::DividerStyle::GlassInset { top_highlight, .. } = spec.divider {
-            ui.painter()
-                .hline(panel_rect.x_range(), panel_rect.top() + 0.6, Stroke::new(1.0, top_highlight));
+            ui.painter().hline(
+                panel_rect.x_range(),
+                panel_rect.top() + 0.6,
+                Stroke::new(1.0, top_highlight),
+            );
         }
 
         (action, panel_rect.width())

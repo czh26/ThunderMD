@@ -56,7 +56,14 @@ impl MdApp {
             let line_height = self.settings.line_height;
             let para_spacing = self.settings.paragraph_spacing;
             let doc = self.doc_mut();
-            let cfg = ParseConfig { theme, font_size, line_height, para_spacing, opts: &opts, immediate: true };
+            let cfg = ParseConfig {
+                theme,
+                font_size,
+                line_height,
+                para_spacing,
+                opts: &opts,
+                immediate: true,
+            };
             doc.ensure_parsed(ctx, &cfg);
             if let Some((parsed, _, _)) = doc.parsed.get() {
                 let block_idx = parsed
@@ -72,7 +79,14 @@ impl MdApp {
             let line_height = self.settings.line_height;
             let para_spacing = self.settings.paragraph_spacing;
             let doc = self.doc_mut();
-            let cfg = ParseConfig { theme, font_size, line_height, para_spacing, opts: &opts, immediate: true };
+            let cfg = ParseConfig {
+                theme,
+                font_size,
+                line_height,
+                para_spacing,
+                opts: &opts,
+                immediate: true,
+            };
             doc.ensure_parsed(ctx, &cfg);
             let top_idx = doc.preview.top_block_idx;
             if let Some((parsed, _, _)) = doc.parsed.get()
@@ -133,7 +147,9 @@ impl MdApp {
         let Some(range) = doc.find.current_range() else { return };
         let spec = doc.find.spec();
         let rep = doc.find.replacement.clone();
-        let Ok((new_text, new_range)) = find::replace_one(&doc.text, range, &rep, &spec) else { return };
+        let Ok((new_text, new_range)) = find::replace_one(&doc.text, range, &rep, &spec) else {
+            return;
+        };
 
         editor::apply_edit(ctx, doc, |text, _| {
             *text = new_text;
@@ -158,7 +174,9 @@ impl MdApp {
         }
         let spec = doc.find.spec();
         let rep = doc.find.replacement.clone();
-        let Ok((new_text, count)) = find::replace_all(&doc.text, &doc.find.matches, &rep, &spec) else { return };
+        let Ok((new_text, count)) = find::replace_all(&doc.text, &doc.find.matches, &rep, &spec) else {
+            return;
+        };
         if count == 0 {
             return;
         }
@@ -360,10 +378,11 @@ impl MdApp {
                     .pick_file()
                 {
                     let src = winutil::clean_path(&src);
-                    self.jobs.spawn(ctx.clone(), move || match crate::import::import_html_file(&src) {
-                        Ok(doc) => crate::jobs::JobResult::ImportDone(doc),
-                        Err(e) => crate::jobs::JobResult::Failed(e),
-                    });
+                    self.jobs
+                        .spawn(ctx.clone(), move || match crate::import::import_html_file(&src) {
+                            Ok(doc) => crate::jobs::JobResult::ImportDone(doc),
+                            Err(e) => crate::jobs::JobResult::Failed(e),
+                        });
                 }
             }
             Command::ExportHtml => {
@@ -401,19 +420,28 @@ impl MdApp {
             let mut next = Vec::with_capacity(old.len());
             for ev in old {
                 match &ev {
-                    egui::Event::Key { key, pressed: true, modifiers, .. }
-                        if *key == egui::Key::Cut || (modifiers.command_only() && *key == egui::Key::X) =>
-                    {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if *key == egui::Key::Cut || (modifiers.command_only() && *key == egui::Key::X) => {
                         next.push(egui::Event::Cut);
                     }
-                    egui::Event::Key { key, pressed: true, modifiers, .. }
-                        if *key == egui::Key::Copy || (modifiers.command_only() && *key == egui::Key::C) =>
-                    {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if *key == egui::Key::Copy || (modifiers.command_only() && *key == egui::Key::C) => {
                         next.push(egui::Event::Copy);
                     }
-                    egui::Event::Key { key, pressed: true, modifiers, .. }
-                        if *key == egui::Key::Paste || (modifiers.command_only() && *key == egui::Key::V) =>
-                    {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if *key == egui::Key::Paste || (modifiers.command_only() && *key == egui::Key::V) => {
                         if let Some(text) = crate::clipboard::get_text() {
                             next.push(egui::Event::Paste(text.replace("\r\n", "\n")));
                         } else if editor_focused {
@@ -475,7 +503,12 @@ impl MdApp {
 
         // 拖放文件或文件夹（支持一次拖入多个：图片/音视频插入光标处、文档打开、.html 导入、文件夹设为工作目录）
         let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
         });
         if !dropped.is_empty() {
             self.handle_dropped_files(ctx, dropped);
@@ -546,10 +579,11 @@ impl MdApp {
         }
         for html in htmls {
             let src = winutil::clean_path(&html);
-            self.jobs.spawn(ctx.clone(), move || match crate::import::import_html_file(&src) {
-                Ok(doc) => crate::jobs::JobResult::ImportDone(doc),
-                Err(e) => crate::jobs::JobResult::Failed(e),
-            });
+            self.jobs
+                .spawn(ctx.clone(), move || match crate::import::import_html_file(&src) {
+                    Ok(doc) => crate::jobs::JobResult::ImportDone(doc),
+                    Err(e) => crate::jobs::JobResult::Failed(e),
+                });
         }
         for doc_path in text_docs {
             self.open_file(doc_path);

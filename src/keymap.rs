@@ -20,9 +20,18 @@ impl Shortcut {
     }
 
     pub fn from_event(key: Key, physical_key: Option<Key>, modifiers: egui::Modifiers) -> Option<Self> {
-        let actual = if is_modifier_key(key) { return None; } else { physical_key_prefer_logical(key, physical_key) };
+        let actual = if is_modifier_key(key) {
+            return None;
+        } else {
+            physical_key_prefer_logical(key, physical_key)
+        };
         let ctrl = modifiers.ctrl || modifiers.command;
-        Some(Self { ctrl, shift: modifiers.shift, alt: modifiers.alt, key: actual })
+        Some(Self {
+            ctrl,
+            shift: modifiers.shift,
+            alt: modifiers.alt,
+            key: actual,
+        })
     }
 
     /// 按结构化字段拆分为独立键帽文本切片与数量（绝不对字符串做 `split('+')`，避免 `+` 键本身被误拆分）。
@@ -283,7 +292,10 @@ impl Keymap {
     }
 
     pub fn find_conflict(&self, target: Command, sc: Shortcut) -> Option<Command> {
-        Command::ALL.iter().copied().find(|&c| c != target && self.shortcut(c) == Some(sc))
+        Command::ALL
+            .iter()
+            .copied()
+            .find(|&c| c != target && self.shortcut(c) == Some(sc))
     }
 
     /// 精确匹配并从事件队列中移除命中的按键事件，防止 TextEdit 重复接收。
@@ -294,9 +306,13 @@ impl Keymap {
 
         while i < events.len() {
             let hit = match &events[i] {
-                Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
-                    self.match_event(*key, *physical_key, *modifiers)
-                }
+                Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => self.match_event(*key, *physical_key, *modifiers),
                 _ => None,
             };
             if let Some((cmd, key_used)) = hit {
@@ -330,10 +346,7 @@ impl Keymap {
 
         for &cmd in Command::ALL {
             let Some(sc) = self.shortcut(cmd) else { continue };
-            if ctrl == sc.ctrl
-                && shift == sc.shift
-                && alt == sc.alt
-                && (key == sc.key || physical_key == Some(sc.key))
+            if ctrl == sc.ctrl && shift == sc.shift && alt == sc.alt && (key == sc.key || physical_key == Some(sc.key))
             {
                 return Some((cmd, sc.key));
             }
@@ -414,7 +427,11 @@ mod tests {
             physical_key: Some(Key::S),
             pressed: true,
             repeat: false,
-            modifiers: Modifiers { ctrl: true, shift: true, ..Default::default() },
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
         };
         let mut events = vec![ctrl_shift_s];
         let cmds = km.match_and_consume(&mut events);
@@ -430,7 +447,11 @@ mod tests {
             physical_key: Some(Key::Num1),
             pressed: true,
             repeat: false,
-            modifiers: Modifiers { ctrl: true, shift: true, ..Default::default() },
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
         };
         let mut events = vec![shift_1];
         assert_eq!(km.match_and_consume(&mut events), vec![Command::SidebarFiles]);
@@ -440,7 +461,11 @@ mod tests {
             physical_key: Some(Key::Backtick),
             pressed: true,
             repeat: false,
-            modifiers: Modifiers { ctrl: true, shift: true, ..Default::default() },
+            modifiers: Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
         };
         let mut events = vec![shift_tick, Event::Text("`".into())];
         assert_eq!(km.match_and_consume(&mut events), vec![Command::CodeBlock]);
@@ -459,7 +484,10 @@ mod tests {
         assert_eq!(km.shortcut(Command::Save), Some("Ctrl+Alt+S".parse().unwrap()));
         assert_eq!(km.shortcut(Command::Quit), None);
         assert_eq!(km.shortcut(Command::Find), Command::Find.default_shortcut());
-        assert_eq!(km.find_conflict(Command::Open, "Ctrl+Alt+S".parse().unwrap()), Some(Command::Save));
+        assert_eq!(
+            km.find_conflict(Command::Open, "Ctrl+Alt+S".parse().unwrap()),
+            Some(Command::Save)
+        );
 
         let exported = km.to_overrides();
         assert_eq!(exported.get("save").map(String::as_str), Some("Ctrl+Alt+S"));
@@ -472,7 +500,11 @@ mod tests {
         let sc = Shortcut::from_event(
             Key::Exclamationmark,
             Some(Key::Num1),
-            Modifiers { ctrl: true, shift: true, ..Default::default() },
+            Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            },
         );
         assert_eq!(sc, Some(Shortcut::new(true, true, false, Key::Num1)));
         assert_eq!(

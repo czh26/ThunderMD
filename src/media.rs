@@ -1,7 +1,7 @@
 //! 音视频媒体卡片与文件头时长读取（mp4/mov/m4a/wav/flac）。
 
 use crate::html_inline::MediaKind;
-use crate::markdown::{bold_family, Theme};
+use crate::markdown::{Theme, bold_family};
 use crate::winutil;
 use eframe::egui::{self, CursorIcon, FontId, RichText, Sense, Stroke};
 use std::collections::HashMap;
@@ -18,8 +18,7 @@ pub struct MediaCard {
     pub poster: Option<String>,
 }
 
-static DURATION_CACHE: LazyLock<Mutex<HashMap<PathBuf, Option<f64>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static DURATION_CACHE: LazyLock<Mutex<HashMap<PathBuf, Option<f64>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub fn format_duration(secs: f64) -> String {
     let total = secs.round().max(0.0) as u64;
@@ -104,9 +103,9 @@ fn read_mp4_duration<R: Read + Seek>(r: &mut R, start: u64, end: u64) -> Option<
                     }
                 } else if version == 1 && buf.len() >= 32 {
                     let timescale = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]) as f64;
-                    let duration = u64::from_be_bytes([
-                        buf[24], buf[25], buf[26], buf[27], buf[28], buf[29], buf[30], buf[31],
-                    ]) as f64;
+                    let duration =
+                        u64::from_be_bytes([buf[24], buf[25], buf[26], buf[27], buf[28], buf[29], buf[30], buf[31]])
+                            as f64;
                     if timescale > 0.0 {
                         return Some(duration / timescale);
                     }
@@ -191,7 +190,8 @@ pub fn render_card_opts(
     base_dir: Option<&Path>,
     allow_local_open: bool,
 ) {
-    let is_remote = card.url.starts_with("http://") || card.url.starts_with("https://") || card.url.starts_with("file://");
+    let is_remote =
+        card.url.starts_with("http://") || card.url.starts_with("https://") || card.url.starts_with("file://");
     let can_open = is_remote || allow_local_open;
     let resolved_path = (!is_remote).then(|| {
         let decoded = crate::markdown::percent_decode(&card.url);
@@ -235,7 +235,10 @@ pub fn render_card_opts(
                         crate::manual::ensure_demo_images(ui.ctx());
                     }
                     poster.clone()
-                } else if poster.starts_with("http://") || poster.starts_with("https://") || poster.starts_with("file://") {
+                } else if poster.starts_with("http://")
+                    || poster.starts_with("https://")
+                    || poster.starts_with("file://")
+                {
                     poster.clone()
                 } else {
                     let dec = crate::markdown::percent_decode(poster);
@@ -258,21 +261,35 @@ pub fn render_card_opts(
                 ui.label(RichText::new(icon).size(th.size * 1.4));
                 ui.add_space(6.0);
                 let info_w = (ui.available_width() - 68.0).max(80.0);
-                ui.allocate_ui_with_layout(egui::vec2(info_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(&display_title)
-                                .font(FontId::new(th.size, bold_family()))
-                                .color(th.heading),
+                ui.allocate_ui_with_layout(
+                    egui::vec2(info_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(&display_title)
+                                    .font(FontId::new(th.size, bold_family()))
+                                    .color(th.heading),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!("[{kind_label}]"))
+                                    .size(th.size * 0.8)
+                                    .color(th.accent),
+                            );
+                            if let Some(secs) = duration {
+                                ui.label(
+                                    RichText::new(format!("  ⏱ {}", format_duration(secs)))
+                                        .size(th.size * 0.85)
+                                        .color(th.weak),
+                                );
+                            }
+                        });
+                        ui.add(
+                            egui::Label::new(RichText::new(&card.url).size(th.size * 0.8).color(th.weak)).truncate(),
                         );
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(format!("[{kind_label}]")).size(th.size * 0.8).color(th.accent));
-                        if let Some(secs) = duration {
-                            ui.label(RichText::new(format!("  ⏱ {}", format_duration(secs))).size(th.size * 0.85).color(th.weak));
-                        }
-                    });
-                    ui.add(egui::Label::new(RichText::new(&card.url).size(th.size * 0.8).color(th.weak)).truncate());
-                });
+                    },
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let action_text = if can_open { "▶ 打开" } else { "演示卡片" };
                     let action_col = if can_open { th.link } else { th.weak };
@@ -290,7 +307,10 @@ pub fn render_card_opts(
     let tip = if can_open {
         format!("使用系统默认程序打开：{}", card.url)
     } else {
-        format!("本地媒体路径示例：{}（请替换成你自己的文件路径；说明书中不打开本地文件）", card.url)
+        format!(
+            "本地媒体路径示例：{}（请替换成你自己的文件路径；说明书中不打开本地文件）",
+            card.url
+        )
     };
     resp.on_hover_text(tip);
     if clicked && can_open {

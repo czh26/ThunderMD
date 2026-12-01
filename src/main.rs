@@ -131,7 +131,8 @@ fn append_crash_log(path: &Path, entry: &str, max_bytes: usize) {
         while start < buf.len() && (buf[start] & 0b1100_0000) == 0b1000_0000 {
             start += 1;
         }
-        if start > 0 && start < old_len
+        if start > 0
+            && start < old_len
             && let Some(nl_rel) = buf[start..old_len].iter().position(|&b| b == b'\n')
         {
             start += nl_rel + 1;

@@ -122,13 +122,11 @@ fn parse_snapshot_prefix_pid_session(name: &str) -> Option<(u32, u64)> {
 
 /// 将单份文档快照以“临时文件 + 重命名”方式原子写入备份目录（先写正文，再写元数据）。
 pub fn write_snapshot(backup_dir: &Path, job: &SnapshotJob) -> Result<(), String> {
-    std::fs::create_dir_all(backup_dir)
-        .map_err(|e| format!("创建备份目录失败：{}\n{e}", backup_dir.display()))?;
+    std::fs::create_dir_all(backup_dir).map_err(|e| format!("创建备份目录失败：{}\n{e}", backup_dir.display()))?;
 
     let content_path = content_path_for(backup_dir, job.meta.pid, job.meta.session_id, job.meta.uid);
     let meta_path = meta_path_for(backup_dir, job.meta.pid, job.meta.session_id, job.meta.uid);
-    let meta_json =
-        serde_json::to_vec_pretty(&job.meta).map_err(|e| format!("序列化快照元数据失败：{e}"))?;
+    let meta_json = serde_json::to_vec_pretty(&job.meta).map_err(|e| format!("序列化快照元数据失败：{e}"))?;
 
     file_io::atomic_write(&content_path, job.text.as_bytes())?;
     file_io::atomic_write(&meta_path, &meta_json)?;
@@ -165,8 +163,7 @@ pub fn delete_session_snapshots(backup_dir: &Path, pid: u32, session_id: u64) {
 
 /// 写入正常退出标记文件（供下次启动区分“正常退出”与“崩溃/强杀残留”）。
 pub fn write_clean_exit_marker(backup_dir: &Path, pid: u32, session_id: u64) -> Result<(), String> {
-    std::fs::create_dir_all(backup_dir)
-        .map_err(|e| format!("创建备份目录失败：{}\n{e}", backup_dir.display()))?;
+    std::fs::create_dir_all(backup_dir).map_err(|e| format!("创建备份目录失败：{}\n{e}", backup_dir.display()))?;
     let marker = clean_marker_path(backup_dir, pid, session_id);
     file_io::atomic_write(&marker, b"clean\n")
 }
@@ -352,11 +349,7 @@ pub fn format_snapshot_time(timestamp_unix: u64, now_unix: u64) -> String {
     }
     let rel = crate::welcome::format_relative_time(timestamp_unix, now_unix);
     let abs = format_utc_minute(timestamp_unix);
-    if rel.is_empty() {
-        abs
-    } else {
-        format!("{rel} ({abs})")
-    }
+    if rel.is_empty() { abs } else { format!("{rel} ({abs})") }
 }
 
 fn format_utc_minute(secs: u64) -> String {
@@ -661,20 +654,35 @@ mod tests {
         std::fs::write(&existing, "hello\n").unwrap();
 
         let meta_same = make_meta(1, 1, 1, Some(existing.clone()), "existing.md", 100);
-        assert_eq!(compare_snapshot_with_disk(&meta_same, "hello\n"), DiskComparison::MatchesDisk);
-        assert_eq!(compare_snapshot_with_disk(&meta_same, "changed\n"), DiskComparison::DiffersFromDisk);
+        assert_eq!(
+            compare_snapshot_with_disk(&meta_same, "hello\n"),
+            DiskComparison::MatchesDisk
+        );
+        assert_eq!(
+            compare_snapshot_with_disk(&meta_same, "changed\n"),
+            DiskComparison::DiffersFromDisk
+        );
 
         // 换行符不同也视为与磁盘不同
         let mut meta_crlf = meta_same.clone();
         meta_crlf.line_ending = LineEnding::CrLf;
-        assert_eq!(compare_snapshot_with_disk(&meta_crlf, "hello\n"), DiskComparison::DiffersFromDisk);
+        assert_eq!(
+            compare_snapshot_with_disk(&meta_crlf, "hello\n"),
+            DiskComparison::DiffersFromDisk
+        );
 
         let missing = dir.0.join("deleted.md");
         let meta_missing = make_meta(2, 1, 1, Some(missing), "deleted.md", 100);
-        assert_eq!(compare_snapshot_with_disk(&meta_missing, "anything"), DiskComparison::FileMissing);
+        assert_eq!(
+            compare_snapshot_with_disk(&meta_missing, "anything"),
+            DiskComparison::FileMissing
+        );
 
         let meta_unnamed = make_meta(3, 1, 1, None, "未命名", 100);
-        assert_eq!(compare_snapshot_with_disk(&meta_unnamed, "anything"), DiskComparison::Unnamed);
+        assert_eq!(
+            compare_snapshot_with_disk(&meta_unnamed, "anything"),
+            DiskComparison::Unnamed
+        );
     }
 
     #[test]

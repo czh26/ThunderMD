@@ -218,7 +218,12 @@ pub fn decode_text_bytes(bytes: &[u8]) -> Result<DecodedText, DecodeError> {
 
     let line_ending = detect_line_ending(&raw);
     let text = normalize_line_endings(raw);
-    Ok(DecodedText { text, encoding, has_bom, line_ending })
+    Ok(DecodedText {
+        text,
+        encoding,
+        has_bom,
+        line_ending,
+    })
 }
 
 /// 用户确认后，强制按 UTF-8（替换非法字节）打开文件。
@@ -300,7 +305,9 @@ pub fn encode_text_bytes(
         TextEncoding::Gbk => {
             let (cow, _, had_errors) = encoding_rs::GBK.encode(&converted);
             if had_errors {
-                return Err(EncodeError::Unmappable { encoding: TextEncoding::Gbk });
+                return Err(EncodeError::Unmappable {
+                    encoding: TextEncoding::Gbk,
+                });
             }
             Ok(cow.into_owned())
         }
@@ -407,7 +414,12 @@ mod tests {
         let mut dec = decode_text_bytes(&gbk_bytes).unwrap();
         dec.text.push('😀');
         let err = encode_text_bytes(&dec.text, dec.encoding, dec.has_bom, dec.line_ending).unwrap_err();
-        assert_eq!(err, EncodeError::Unmappable { encoding: TextEncoding::Gbk });
+        assert_eq!(
+            err,
+            EncodeError::Unmappable {
+                encoding: TextEncoding::Gbk
+            }
+        );
     }
 
     #[test]

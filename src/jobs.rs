@@ -123,7 +123,13 @@ impl JobHub {
         let fallback_path = path.clone();
         self.spawn_inner(
             ctx,
-            move || JobResult::FileLoaded(LoadedFileResult { path, silent, result: work() }),
+            move || {
+                JobResult::FileLoaded(LoadedFileResult {
+                    path,
+                    silent,
+                    result: work(),
+                })
+            },
             move |msg| {
                 JobResult::FileLoaded(LoadedFileResult {
                     path: fallback_path,
@@ -176,11 +182,7 @@ impl JobHub {
                     self.running_html = self.running_html.saturating_sub(1);
                     self.last_exported = Some(LastExport {
                         path,
-                        warning: crate::export::format_export_warning(
-                            &failed_images,
-                            &removed_tags,
-                            &removed_attrs,
-                        ),
+                        warning: crate::export::format_export_warning(&failed_images, &removed_tags, &removed_attrs),
                     });
                 }
                 JobResult::ImportDone(doc) => {

@@ -72,7 +72,10 @@ fn register_temp_file(manifest_path: &Path, path: &Path, pid: u32) {
         .iter()
         .any(|e| e.pid == pid && crate::sidebar::files::paths_eq(&e.path, path))
     {
-        entries.push(PendingTempEntry { path: path.to_path_buf(), pid });
+        entries.push(PendingTempEntry {
+            path: path.to_path_buf(),
+            pid,
+        });
         write_manifest_unlocked(manifest_path, &entries);
     }
 }

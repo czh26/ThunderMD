@@ -7,11 +7,11 @@ use crate::winutil;
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WRITE, REG_NONE, REG_SAM_FLAGS, REG_SZ,
-    REG_VALUE_TYPE,
+    REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW,
 };
-use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
 pub const PROG_ID: &str = "ThunderMD.Markdown";
 pub const APP_REG_NAME: &str = "ThunderMD";
@@ -183,7 +183,12 @@ fn reg_delete_value_if_exists(subkey: &str, name: Option<&str>) -> Result<(), St
 
 fn notify_assoc_changed() {
     unsafe {
-        SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null());
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
     }
 }
 
@@ -309,10 +314,9 @@ pub fn unregister_file_association() -> Result<(), String> {
 
 /// 检测 ThunderMD 是否已写入基础 HKCU 文件关联。
 pub fn is_registered() -> bool {
-    let cmd_ok = reg_query_sz(&format!(r"{PROG_ID_KEY}\shell\open\command"), None)
-        .is_some_and(|s| !s.trim().is_empty());
-    let cap_ok = reg_query_sz(REGISTERED_APPS_KEY, Some(APP_REG_NAME))
-        .is_some_and(|s| !s.trim().is_empty());
+    let cmd_ok =
+        reg_query_sz(&format!(r"{PROG_ID_KEY}\shell\open\command"), None).is_some_and(|s| !s.trim().is_empty());
+    let cap_ok = reg_query_sz(REGISTERED_APPS_KEY, Some(APP_REG_NAME)).is_some_and(|s| !s.trim().is_empty());
     cmd_ok && cap_ok
 }
 
@@ -365,7 +369,10 @@ mod tests {
             format_open_command(exe),
             r#""C:\Program Files\ThunderMD\ThunderMd.exe" "%1""#
         );
-        assert_eq!(format_default_icon(exe), r#""C:\Program Files\ThunderMD\ThunderMd.exe",0"#);
+        assert_eq!(
+            format_default_icon(exe),
+            r#""C:\Program Files\ThunderMD\ThunderMd.exe",0"#
+        );
     }
 
     #[test]

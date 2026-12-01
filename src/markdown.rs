@@ -3,13 +3,15 @@
 //! 只在文本 / 主题 / 设置变化时重新解析，渲染时直接复用这里生成的 LayoutJob。
 
 use crate::html_inline::{
-    detect_media_kind, parse_css_color, parse_dim, parse_html_tag, parse_inline_style, MediaKind,
+    MediaKind, detect_media_kind, parse_css_color, parse_dim, parse_html_tag, parse_inline_style,
 };
 use crate::media::MediaCard;
 use crate::theme::{AlertColors, ThemeId, ThemeSpec};
-use eframe::egui::{text::LayoutJob, Align, Color32, FontFamily, FontId, Stroke, TextFormat};
+use eframe::egui::{Align, Color32, FontFamily, FontId, Stroke, TextFormat, text::LayoutJob};
 use htmd::node::{Node, NodeType};
-use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, MetadataBlockKind, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, MetadataBlockKind, Options, Parser, Tag, TagEnd,
+};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -132,17 +134,42 @@ pub struct Item {
 }
 
 pub enum Block {
-    Heading { level: u8, inline: Inline, anchor: String },
+    Heading {
+        level: u8,
+        inline: Inline,
+        anchor: String,
+    },
     Paragraph(Inline),
-    Code { lang: String, code: String },
-    Quote { kind: Option<BlockQuoteKind>, blocks: Vec<Block> },
-    List { start: Option<u64>, items: Vec<Item> },
+    Code {
+        lang: String,
+        code: String,
+    },
+    Quote {
+        kind: Option<BlockQuoteKind>,
+        blocks: Vec<Block>,
+    },
+    List {
+        start: Option<u64>,
+        items: Vec<Item>,
+    },
     Rule,
-    Table { aligns: Vec<Alignment>, head: Vec<Inline>, rows: Vec<Vec<Inline>> },
+    Table {
+        aligns: Vec<Alignment>,
+        head: Vec<Inline>,
+        rows: Vec<Vec<Inline>>,
+    },
     FrontMatter(Arc<LayoutJob>),
     Toc,
-    Details { id: usize, summary: String, default_open: bool, blocks: Vec<Block> },
-    Aligned { align: Align, blocks: Vec<Block> },
+    Details {
+        id: usize,
+        summary: String,
+        default_open: bool,
+        blocks: Vec<Block>,
+    },
+    Aligned {
+        align: Align,
+        blocks: Vec<Block>,
+    },
     Media(MediaCard),
 }
 
@@ -220,7 +247,9 @@ pub fn percent_decode(s: &str) -> String {
     while i < b.len() {
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
         {
             out.push(v);
             i += 3;
@@ -274,7 +303,11 @@ impl Default for Style {
 }
 
 enum Atom {
-    Text { s: String, st: Style, link: Option<(Target, Option<String>)> },
+    Text {
+        s: String,
+        st: Style,
+        link: Option<(Target, Option<String>)>,
+    },
     /// `==` 高亮标记，结束时再两两配对
     Mark,
     Image {
@@ -392,14 +425,22 @@ impl InlineBuilder {
             return;
         }
         self.plain.push_str(s);
-        if let Some(Atom::Text { s: prev, st: pst, link: plink }) = self.atoms.last_mut()
+        if let Some(Atom::Text {
+            s: prev,
+            st: pst,
+            link: plink,
+        }) = self.atoms.last_mut()
             && *pst == st
             && *plink == link
         {
             prev.push_str(s);
             return;
         }
-        self.atoms.push(Atom::Text { s: s.to_string(), st, link });
+        self.atoms.push(Atom::Text {
+            s: s.to_string(),
+            st,
+            link,
+        });
     }
 
     /// 处理普通文本：==高亮==、:emoji: 短码、GFM 裸链接、词内 ^上标^/~下标~
@@ -410,11 +451,17 @@ impl InlineBuilder {
                 crate::textproc::Segment::Plain(s) => self.push_raw(s, self.style, link.clone()),
                 crate::textproc::Segment::MarkToggle => self.atoms.push(Atom::Mark),
                 crate::textproc::Segment::Sup(s) => {
-                    let st = Style { sup: true, ..self.style };
+                    let st = Style {
+                        sup: true,
+                        ..self.style
+                    };
                     self.push_raw(s, st, link.clone());
                 }
                 crate::textproc::Segment::Sub(s) => {
-                    let st = Style { sub: true, ..self.style };
+                    let st = Style {
+                        sub: true,
+                        ..self.style
+                    };
                     self.push_raw(s, st, link.clone());
                 }
                 crate::textproc::Segment::Emoji(e) => self.push_raw(e, self.style, link.clone()),
@@ -436,7 +483,10 @@ impl InlineBuilder {
             return;
         }
         self.flush();
-        let st = Style { code: true, ..self.style };
+        let st = Style {
+            code: true,
+            ..self.style
+        };
         self.push_raw(s, st, self.link.clone());
     }
 
@@ -498,19 +548,35 @@ impl InlineBuilder {
                     self.flush();
                     let alt = tag.attr("alt").unwrap_or("").to_string();
                     if let Some(kind) = detect_media_kind(src) {
-                        self.atoms.push(Atom::Media(MediaCard { kind, url: src.to_string(), title: alt, poster: None }));
+                        self.atoms.push(Atom::Media(MediaCard {
+                            kind,
+                            url: src.to_string(),
+                            title: alt,
+                            poster: None,
+                        }));
                     } else {
                         let width = tag.attr("width").and_then(parse_dim);
                         let height = tag.attr("height").and_then(parse_dim);
                         let title = tag.attr("title").and_then(opt_title);
                         let link = self.link.as_ref().map(|(t, _)| t.clone());
-                        self.atoms.push(Atom::Image { url: src.to_string(), alt, title, width, height, link });
+                        self.atoms.push(Atom::Image {
+                            url: src.to_string(),
+                            alt,
+                            title,
+                            width,
+                            height,
+                            link,
+                        });
                     }
                 }
             }
             "video" | "audio" => {
                 self.flush();
-                let kind = if name == "video" { MediaKind::Video } else { MediaKind::Audio };
+                let kind = if name == "video" {
+                    MediaKind::Video
+                } else {
+                    MediaKind::Audio
+                };
                 let card = MediaCard {
                     kind,
                     url: tag.attr("src").unwrap_or("").to_string(),
@@ -618,8 +684,15 @@ impl InlineBuilder {
 
     fn footnote_ref(&mut self, label: &str, n: usize) {
         self.flush();
-        let st = Style { sup: true, ..self.style };
-        self.push_raw(&format!("[{n}]"), st, Some((Target::Anchor(format!("fn-{label}")), None)));
+        let st = Style {
+            sup: true,
+            ..self.style
+        };
+        self.push_raw(
+            &format!("[{n}]"),
+            st,
+            Some((Target::Anchor(format!("fn-{label}")), None)),
+        );
         self.anchors.push(format!("fnref-{label}"));
     }
 
@@ -642,9 +715,21 @@ impl InlineBuilder {
     fn end_image(&mut self) {
         if let Some((url, alt, title, link)) = self.image.take() {
             if let Some(kind) = detect_media_kind(&url) {
-                self.atoms.push(Atom::Media(MediaCard { kind, url, title: alt, poster: None }));
+                self.atoms.push(Atom::Media(MediaCard {
+                    kind,
+                    url,
+                    title: alt,
+                    poster: None,
+                }));
             } else {
-                self.atoms.push(Atom::Image { url, alt, title, width: None, height: None, link });
+                self.atoms.push(Atom::Image {
+                    url,
+                    alt,
+                    title,
+                    width: None,
+                    height: None,
+                    link,
+                });
             }
         }
     }
@@ -698,8 +783,16 @@ impl InlineBuilder {
             background,
             expand_bg: if background == Color32::TRANSPARENT { 0.0 } else { 1.5 },
             italics: st.emph,
-            underline: if st.underline { Stroke::new(1.0, color) } else { Stroke::NONE },
-            strikethrough: if st.strike { Stroke::new(1.2, color) } else { Stroke::NONE },
+            underline: if st.underline {
+                Stroke::new(1.0, color)
+            } else {
+                Stroke::NONE
+            },
+            strikethrough: if st.strike {
+                Stroke::new(1.2, color)
+            } else {
+                Stroke::NONE
+            },
             valign,
             line_height,
             ..Default::default()
@@ -740,7 +833,10 @@ impl InlineBuilder {
 
         let flush_job = |job: &mut LayoutJob, links: &mut Vec<LinkSpan>, chars: &mut usize, chunks: &mut Vec<Chunk>| {
             if !job.text.trim().is_empty() {
-                chunks.push(Chunk::Text(Rich { job: Arc::new(std::mem::take(job)), links: std::mem::take(links) }));
+                chunks.push(Chunk::Text(Rich {
+                    job: Arc::new(std::mem::take(job)),
+                    links: std::mem::take(links),
+                }));
             } else {
                 *job = LayoutJob::default();
                 links.clear();
@@ -760,7 +856,11 @@ impl InlineBuilder {
                 }
                 Atom::Text { s, st, link } => {
                     // 图片之后的段首空白去掉
-                    let s = if job.text.is_empty() { s.trim_start().to_string() } else { s };
+                    let s = if job.text.is_empty() {
+                        s.trim_start().to_string()
+                    } else {
+                        s
+                    };
                     if s.is_empty() {
                         continue;
                     }
@@ -768,13 +868,31 @@ impl InlineBuilder {
                     let f = self.format(th, &st, link.is_some());
                     job.append(&s, 0.0, f);
                     if let Some((target, title)) = link {
-                        links.push(LinkSpan { range: chars..chars + n, target, title });
+                        links.push(LinkSpan {
+                            range: chars..chars + n,
+                            target,
+                            title,
+                        });
                     }
                     chars += n;
                 }
-                Atom::Image { url, alt, title, width, height, link } => {
+                Atom::Image {
+                    url,
+                    alt,
+                    title,
+                    width,
+                    height,
+                    link,
+                } => {
                     flush_job(&mut job, &mut links, &mut chars, &mut chunks);
-                    chunks.push(Chunk::Image { url, alt, title, width, height, link });
+                    chunks.push(Chunk::Image {
+                        url,
+                        alt,
+                        title,
+                        width,
+                        height,
+                        link,
+                    });
                 }
                 Atom::Media(card) => {
                     flush_job(&mut job, &mut links, &mut chars, &mut chunks);
@@ -784,13 +902,22 @@ impl InlineBuilder {
         }
         flush_job(&mut job, &mut links, &mut chars, &mut chunks);
 
-        Inline { chunks, plain: self.plain, anchors: self.anchors }
+        Inline {
+            chunks,
+            plain: self.plain,
+            anchors: self.anchors,
+        }
     }
 }
 
 fn front_matter_job(src: &str, kind: MetadataBlockKind, th: &Theme) -> LayoutJob {
     let font = FontId::monospace(th.size * 0.88);
-    let fmt = |color| TextFormat { font_id: font.clone(), color, line_height: Some(th.size * 1.45), ..Default::default() };
+    let fmt = |color| TextFormat {
+        font_id: font.clone(),
+        color,
+        line_height: Some(th.size * 1.45),
+        ..Default::default()
+    };
     let mut job = LayoutJob::default();
     let lines: Vec<&str> = src.trim_end().lines().collect();
     for (n, line) in lines.iter().enumerate() {
@@ -837,16 +964,34 @@ enum Frame {
     List(Option<u64>, Vec<Item>),
     Item(Option<(bool, usize)>, Vec<Block>),
     Footnote(String, Vec<Block>),
-    Details { id: usize, summary: String, default_open: bool, blocks: Vec<Block>, start_byte: usize },
-    Aligned { align: Align, close_tag: &'static str, blocks: Vec<Block>, start_byte: usize },
+    Details {
+        id: usize,
+        summary: String,
+        default_open: bool,
+        blocks: Vec<Block>,
+        start_byte: usize,
+    },
+    Aligned {
+        align: Align,
+        close_tag: &'static str,
+        blocks: Vec<Block>,
+        start_byte: usize,
+    },
 }
 
 enum Leaf {
     None,
     Para,
-    Heading { level: u8, id: Option<String>, offset: usize },
+    Heading {
+        level: u8,
+        id: Option<String>,
+        offset: usize,
+    },
     Cell,
-    Code { lang: String, buf: String },
+    Code {
+        lang: String,
+        buf: String,
+    },
     Html(String),
     Meta(MetadataBlockKind, String),
 }
@@ -905,7 +1050,15 @@ impl<'t> DocParser<'t> {
     }
 
     fn para_base(&self) -> Base {
-        Base { size: self.th.size, bold: false, color: if self.in_plain_quote() { self.th.quote } else { self.th.text } }
+        Base {
+            size: self.th.size,
+            bold: false,
+            color: if self.in_plain_quote() {
+                self.th.quote
+            } else {
+                self.th.text
+            },
+        }
     }
 
     fn push_block(&mut self, b: Block) {
@@ -980,18 +1133,36 @@ impl<'t> DocParser<'t> {
     }
 
     fn has_open_aligned(&self, tag: &str) -> bool {
-        self.stack.iter().any(|f| matches!(f, Frame::Aligned { close_tag, .. } if *close_tag == tag))
+        self.stack
+            .iter()
+            .any(|f| matches!(f, Frame::Aligned { close_tag, .. } if *close_tag == tag))
     }
 
     fn unwind_frame(&mut self, frame: Frame) {
         match frame {
-            Frame::Details { id, summary, default_open, blocks, start_byte } => {
+            Frame::Details {
+                id,
+                summary,
+                default_open,
+                blocks,
+                start_byte,
+            } => {
                 if self.stack.len() == 1 {
                     self.cur_top_range = Some(start_byte..self.last_range_end);
                 }
-                self.push_block(Block::Details { id, summary, default_open, blocks });
+                self.push_block(Block::Details {
+                    id,
+                    summary,
+                    default_open,
+                    blocks,
+                });
             }
-            Frame::Aligned { align, blocks, start_byte, .. } => {
+            Frame::Aligned {
+                align,
+                blocks,
+                start_byte,
+                ..
+            } => {
                 if !blocks.is_empty() {
                     if self.stack.len() == 1 {
                         self.cur_top_range = Some(start_byte..self.last_range_end);
@@ -1049,7 +1220,10 @@ impl<'t> DocParser<'t> {
                 self.push_dom_html(before);
             }
             let after_open_start = open_pos;
-            let tag_end = html[after_open_start..].find('>').map(|i| after_open_start + i + 1).unwrap_or(html.len());
+            let tag_end = html[after_open_start..]
+                .find('>')
+                .map(|i| after_open_start + i + 1)
+                .unwrap_or(html.len());
             let open_tag_raw = &html[after_open_start..tag_end];
             let default_open = parse_html_tag(open_tag_raw).is_some_and(|t| t.attr("open").is_some());
             let mut rest = html[tag_end..].trim();
@@ -1070,7 +1244,11 @@ impl<'t> DocParser<'t> {
 
             let id = self.next_details_id;
             self.next_details_id += 1;
-            let start_byte = self.cur_top_range.as_ref().map(|r| r.start).unwrap_or(self.last_range_end);
+            let start_byte = self
+                .cur_top_range
+                .as_ref()
+                .map(|r| r.start)
+                .unwrap_or(self.last_range_end);
             self.cur_top_range = None;
             self.stack.push(Frame::Details {
                 id,
@@ -1124,9 +1302,16 @@ impl<'t> DocParser<'t> {
             if !before.is_empty() {
                 self.push_dom_html(before);
             }
-            let tag_end = html[open_pos..].find('>').map(|i| open_pos + i + 1).unwrap_or(html.len());
+            let tag_end = html[open_pos..]
+                .find('>')
+                .map(|i| open_pos + i + 1)
+                .unwrap_or(html.len());
             let rest = html[tag_end..].trim();
-            let start_byte = self.cur_top_range.take().map(|r| r.start).unwrap_or(self.last_range_end);
+            let start_byte = self
+                .cur_top_range
+                .take()
+                .map(|r| r.start)
+                .unwrap_or(self.last_range_end);
             self.stack.push(Frame::Aligned {
                 align,
                 close_tag: tag,
@@ -1240,7 +1425,11 @@ impl<'t> DocParser<'t> {
                 self.push_block(Block::Rule);
             }
             Event::TaskListMarker(checked) => {
-                let off = src.get(range.clone()).and_then(|s| s.find('[')).map(|i| range.start + i).unwrap_or(range.start);
+                let off = src
+                    .get(range.clone())
+                    .and_then(|s| s.find('['))
+                    .map(|i| range.start + i)
+                    .unwrap_or(range.start);
                 if let Some(Frame::Item(task, _)) = self.stack.last_mut() {
                     *task = Some((checked, off));
                 }
@@ -1260,8 +1449,19 @@ impl<'t> DocParser<'t> {
                 let lv = level as u8;
                 let scale = [2.0, 1.6, 1.32, 1.14, 1.0, 0.92][(lv as usize - 1).min(5)];
                 let color = if lv == 6 { self.th.weak } else { self.th.heading };
-                self.inline = Some(InlineBuilder::new(Base { size: self.th.size * scale, bold: true, color }, self.sup_sub));
-                self.leaf = Leaf::Heading { level: lv, id: id.map(|s| s.to_string()), offset: start_offset };
+                self.inline = Some(InlineBuilder::new(
+                    Base {
+                        size: self.th.size * scale,
+                        bold: true,
+                        color,
+                    },
+                    self.sup_sub,
+                ));
+                self.leaf = Leaf::Heading {
+                    level: lv,
+                    id: id.map(|s| s.to_string()),
+                    offset: start_offset,
+                };
             }
             Tag::BlockQuote(kind) => {
                 self.flush_implicit();
@@ -1273,7 +1473,10 @@ impl<'t> DocParser<'t> {
                     CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_string(),
                     CodeBlockKind::Indented => String::new(),
                 };
-                self.leaf = Leaf::Code { lang, buf: String::new() };
+                self.leaf = Leaf::Code {
+                    lang,
+                    buf: String::new(),
+                };
             }
             Tag::HtmlBlock => {
                 self.flush_implicit();
@@ -1293,7 +1496,13 @@ impl<'t> DocParser<'t> {
             }
             Tag::Table(aligns) => {
                 self.flush_implicit();
-                self.tables.push(TableState { aligns, head: Vec::new(), rows: Vec::new(), row: Vec::new(), in_head: false });
+                self.tables.push(TableState {
+                    aligns,
+                    head: Vec::new(),
+                    rows: Vec::new(),
+                    row: Vec::new(),
+                    in_head: false,
+                });
             }
             Tag::TableHead => {
                 if let Some(t) = self.tables.last_mut() {
@@ -1340,7 +1549,12 @@ impl<'t> DocParser<'t> {
                     let inline = ib.finish(self.th);
                     let text = inline.plain.trim().to_string();
                     let anchor = self.unique_anchor(id.unwrap_or_else(|| slugify(&text)));
-                    self.headings.push(Heading { level, text, anchor: anchor.clone(), byte_offset: offset });
+                    self.headings.push(Heading {
+                        level,
+                        text,
+                        anchor: anchor.clone(),
+                        byte_offset: offset,
+                    });
                     self.push_block(Block::Heading { level, inline, anchor });
                 }
                 self.implicit = false;
@@ -1411,7 +1625,11 @@ impl<'t> DocParser<'t> {
             }
             TagEnd::Table => {
                 if let Some(t) = self.tables.pop() {
-                    self.push_block(Block::Table { aligns: t.aligns, head: t.head, rows: t.rows });
+                    self.push_block(Block::Table {
+                        aligns: t.aligns,
+                        head: t.head,
+                        rows: t.rows,
+                    });
                 }
             }
             TagEnd::Emphasis => self.ib().set(|s| s.emph = false),
@@ -1458,7 +1676,12 @@ impl<'t> DocParser<'t> {
             })
             .collect();
         footnotes.sort_by_key(|f| f.number);
-        Doc { blocks, block_ranges: self.root_ranges, headings: self.headings, footnotes }
+        Doc {
+            blocks,
+            block_ranges: self.root_ranges,
+            headings: self.headings,
+            footnotes,
+        }
     }
 }
 
@@ -1635,13 +1858,25 @@ fn feed_dom_inline(node: &Node<'_>, ib: &mut InlineBuilder) {
                     ib.flush();
                     let alt = node.attrs().get("alt").unwrap_or("").to_string();
                     if let Some(kind) = detect_media_kind(src) {
-                        ib.atoms.push(Atom::Media(MediaCard { kind, url: src.to_string(), title: alt, poster: None }));
+                        ib.atoms.push(Atom::Media(MediaCard {
+                            kind,
+                            url: src.to_string(),
+                            title: alt,
+                            poster: None,
+                        }));
                     } else {
                         let width = node.attrs().get("width").and_then(parse_dim);
                         let height = node.attrs().get("height").and_then(parse_dim);
                         let title = node.attrs().get("title").and_then(opt_title);
                         let link = ib.link.as_ref().map(|(t, _)| t.clone());
-                        ib.atoms.push(Atom::Image { url: src.to_string(), alt, title, width, height, link });
+                        ib.atoms.push(Atom::Image {
+                            url: src.to_string(),
+                            alt,
+                            title,
+                            width,
+                            height,
+                            link,
+                        });
                     }
                 }
                 return;
@@ -1716,7 +1951,11 @@ fn feed_dom_inline(node: &Node<'_>, ib: &mut InlineBuilder) {
 }
 
 fn extract_media_node(node: &Node<'_>, tag: &str) -> Option<MediaCard> {
-    let kind = if tag == "video" { MediaKind::Video } else { MediaKind::Audio };
+    let kind = if tag == "video" {
+        MediaKind::Video
+    } else {
+        MediaKind::Audio
+    };
     let mut url = node.attrs().get("src").unwrap_or("").to_string();
     if url.is_empty() {
         for ch in node.children().iter() {
@@ -1742,7 +1981,12 @@ fn extract_media_node(node: &Node<'_>, tag: &str) -> Option<MediaCard> {
         title = fallback.trim().to_string();
     }
     let poster = node.attrs().get("poster").map(str::to_string);
-    Some(MediaCard { kind, url, title, poster })
+    Some(MediaCard {
+        kind,
+        url,
+        title,
+        poster,
+    })
 }
 
 fn element_align(node: &Node<'_>) -> Option<Align> {
@@ -1783,7 +2027,11 @@ fn convert_dom_children(
     next_details_id: &mut usize,
     out: &mut Vec<Block>,
 ) {
-    let base = Base { size: th.size, bold: false, color: th.text };
+    let base = Base {
+        size: th.size,
+        bold: false,
+        color: th.text,
+    };
     let mut cur_inline: Option<InlineBuilder> = None;
 
     for ch in parent.children().iter() {
@@ -1794,7 +2042,9 @@ fn convert_dom_children(
                 if cur_inline.is_none() && t.trim().is_empty() {
                     continue;
                 }
-                cur_inline.get_or_insert_with(|| InlineBuilder::new(base, sup_sub)).text(&t);
+                cur_inline
+                    .get_or_insert_with(|| InlineBuilder::new(base, sup_sub))
+                    .text(&t);
             }
             NodeType::Element => {
                 let tag = ch.tag_name().unwrap_or("");
@@ -1830,13 +2080,24 @@ fn convert_dom_block(
             let lv = tag.as_bytes()[1] - b'0';
             let scale = [2.0, 1.6, 1.32, 1.14, 1.0, 0.92][(lv as usize - 1).min(5)];
             let color = if lv == 6 { th.weak } else { th.heading };
-            let mut ib = InlineBuilder::new(Base { size: th.size * scale, bold: true, color }, sup_sub);
+            let mut ib = InlineBuilder::new(
+                Base {
+                    size: th.size * scale,
+                    bold: true,
+                    color,
+                },
+                sup_sub,
+            );
             for ch in node.children().iter() {
                 feed_dom_inline(&ch, &mut ib);
             }
             let inline = ib.finish(th);
             let anchor = slugify(&inline.plain);
-            out.push(Block::Heading { level: lv, inline, anchor });
+            out.push(Block::Heading {
+                level: lv,
+                inline,
+                anchor,
+            });
         }
         "pre" => {
             let mut lang = String::new();
@@ -1900,7 +2161,14 @@ fn convert_dom_block(
                     if is_block_tag(ctag) {
                         convert_dom_block(&ch, ctag, th, sup_sub, next_details_id, &mut blocks);
                     } else {
-                        let mut ib = InlineBuilder::new(Base { size: th.size, bold: false, color: th.text }, sup_sub);
+                        let mut ib = InlineBuilder::new(
+                            Base {
+                                size: th.size,
+                                bold: false,
+                                color: th.text,
+                            },
+                            sup_sub,
+                        );
                         feed_dom_inline(&ch, &mut ib);
                         let inl = ib.finish(th);
                         if !inl.chunks.is_empty() {
@@ -1911,14 +2179,26 @@ fn convert_dom_block(
                     && let Some(t) = ch.text()
                     && !t.trim().is_empty()
                 {
-                    let mut ib = InlineBuilder::new(Base { size: th.size, bold: false, color: th.text }, sup_sub);
+                    let mut ib = InlineBuilder::new(
+                        Base {
+                            size: th.size,
+                            bold: false,
+                            color: th.text,
+                        },
+                        sup_sub,
+                    );
                     ib.text(&t);
                     blocks.push(Block::Paragraph(ib.finish(th)));
                 }
             }
             let id = *next_details_id;
             *next_details_id += 1;
-            out.push(Block::Details { id, summary, default_open, blocks });
+            out.push(Block::Details {
+                id,
+                summary,
+                default_open,
+                blocks,
+            });
         }
         "table" => {
             let mut head = Vec::new();
@@ -1926,7 +2206,11 @@ fn convert_dom_block(
             collect_dom_table_rows(node, th, sup_sub, &mut head, &mut rows);
             let ncols = head.len().max(rows.iter().map(Vec::len).max().unwrap_or(0));
             if ncols > 0 {
-                out.push(Block::Table { aligns: vec![Alignment::None; ncols], head, rows });
+                out.push(Block::Table {
+                    aligns: vec![Alignment::None; ncols],
+                    head,
+                    rows,
+                });
             }
         }
         _ => {
@@ -1935,7 +2219,10 @@ fn convert_dom_block(
             convert_dom_children(node, th, sup_sub, next_details_id, &mut inner);
             if let Some(a) = align.filter(|a| *a != Align::Min) {
                 if !inner.is_empty() {
-                    out.push(Block::Aligned { align: a, blocks: inner });
+                    out.push(Block::Aligned {
+                        align: a,
+                        blocks: inner,
+                    });
                 }
             } else {
                 out.extend(inner);
@@ -1965,7 +2252,14 @@ fn collect_dom_table_rows(
                             is_head_row = true;
                         }
                         let bold = ct == "th";
-                        let mut ib = InlineBuilder::new(Base { size: th.size, bold, color: th.text }, sup_sub);
+                        let mut ib = InlineBuilder::new(
+                            Base {
+                                size: th.size,
+                                bold,
+                                color: th.text,
+                            },
+                            sup_sub,
+                        );
                         for inner in cell.children().iter() {
                             feed_dom_inline(&inner, &mut ib);
                         }
@@ -1993,7 +2287,14 @@ mod tests {
     fn block_ranges_and_heading_offsets_match_source() {
         let src = "# 标题一\n\n第一段\n\n```rust\nlet x = 1;\n```\n\n## 标题二\n";
         let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
-        let doc = parse(src, &th, &ParseOptions { sup_sub: false, front_matter: true });
+        let doc = parse(
+            src,
+            &th,
+            &ParseOptions {
+                sup_sub: false,
+                front_matter: true,
+            },
+        );
         assert_eq!(doc.blocks.len(), 4);
         assert_eq!(doc.block_ranges.len(), 4);
         assert_eq!(&src[doc.block_ranges[0].clone()], "# 标题一\n");
@@ -2008,14 +2309,27 @@ mod tests {
     fn details_container_and_dom_html_blocks_parse_cleanly() {
         let md = "<details open>\n<summary>展开示例</summary>\n\n内部 **Markdown** 段落\n\n- 列表项\n\n</details>\n\n<!-- 隐藏注释 -->\n\n<div align=\"center\">\n\n居中内容\n\n</div>\n\n<video src=\"demo.mp4\" title=\"演示\"></video>\n";
         let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
-        let doc = parse(md, &th, &ParseOptions { sup_sub: false, front_matter: true });
+        let doc = parse(
+            md,
+            &th,
+            &ParseOptions {
+                sup_sub: false,
+                front_matter: true,
+            },
+        );
         assert_eq!(doc.blocks.len(), doc.block_ranges.len());
         assert!(matches!(doc.blocks[0], Block::Details { default_open: true, .. }));
         if let Block::Details { summary, blocks, .. } = &doc.blocks[0] {
             assert_eq!(summary, "展开示例");
             assert_eq!(blocks.len(), 2);
         }
-        assert!(matches!(doc.blocks[1], Block::Aligned { align: Align::Center, .. }));
+        assert!(matches!(
+            doc.blocks[1],
+            Block::Aligned {
+                align: Align::Center,
+                ..
+            }
+        ));
         assert!(matches!(doc.blocks[2], Block::Media(_)));
     }
 
@@ -2023,15 +2337,28 @@ mod tests {
     fn escaped_extensions_image_links_titles_and_toml_front_matter() {
         let md = "+++\ntitle = \"TOML 测试\"\n[author]\nname = \"ThunderMD\"\n+++\n\n\\==非高亮== \\:smile: [链接](https://example.com \"提示标题\") [![alt](https://example.com/a.png \"图标题\")](https://rust-lang.org)\n";
         let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
-        let doc = parse(md, &th, &ParseOptions { sup_sub: true, front_matter: true });
+        let doc = parse(
+            md,
+            &th,
+            &ParseOptions {
+                sup_sub: true,
+                front_matter: true,
+            },
+        );
         assert!(matches!(doc.blocks[0], Block::FrontMatter(_)));
-        let Block::Paragraph(inl) = &doc.blocks[1] else { panic!("expected paragraph") };
-        let Chunk::Text(r0) = &inl.chunks[0] else { panic!("expected text chunk") };
+        let Block::Paragraph(inl) = &doc.blocks[1] else {
+            panic!("expected paragraph")
+        };
+        let Chunk::Text(r0) = &inl.chunks[0] else {
+            panic!("expected text chunk")
+        };
         assert!(r0.job.text.contains("==非高亮=="));
         assert!(inl.plain.contains(":smile:"));
         assert_eq!(r0.links.len(), 1);
         assert_eq!(r0.links[0].title.as_deref(), Some("提示标题"));
-        let Chunk::Image { url, title, link, .. } = &inl.chunks[1] else { panic!("expected image chunk") };
+        let Chunk::Image { url, title, link, .. } = &inl.chunks[1] else {
+            panic!("expected image chunk")
+        };
         assert_eq!(url, "https://example.com/a.png");
         assert_eq!(title.as_deref(), Some("图标题"));
         assert_eq!(*link, Some(Target::Url("https://rust-lang.org".into())));

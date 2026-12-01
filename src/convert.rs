@@ -150,7 +150,10 @@ fn normalize_css_for_check(s: &str) -> String {
             }
             if !hex.is_empty() {
                 // CSS 规范：十六进制转义后允许紧跟一个空白分隔符
-                if chars.peek().is_some_and(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c')) {
+                if chars
+                    .peek()
+                    .is_some_and(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c'))
+                {
                     chars.next();
                 }
                 if let Ok(code) = u32::from_str_radix(&hex, 16)
@@ -617,7 +620,9 @@ mod tests {
                 input: r#"<iframe src="https://evil.example">x</iframe><object data="x">y</object><embed src="x"><math><mi>m</mi></math><form action="https://evil.example"><input type="text"></form><base href="https://evil.example"><meta http-equiv="refresh" content="0;url=evil"><link rel="stylesheet" href="https://evil.example">保留文本"#,
                 exact: None,
                 must_contain: &["保留文本"],
-                must_not_contain: &["iframe", "object", "embed", "math", "form", "base", "meta", "link", "evil"],
+                must_not_contain: &[
+                    "iframe", "object", "embed", "math", "form", "base", "meta", "link", "evil",
+                ],
             },
             Case {
                 name: "style expression and javascript url",
@@ -708,7 +713,13 @@ mod tests {
             assert_eq!(report.removed_tags, exp_tags, "[{}] removed_tags", case.name);
             assert_eq!(report.removed_attrs, exp_attrs, "[{}] removed_attrs", case.name);
             for pat in case.must_contain {
-                assert!(report.html.contains(pat), "[{}] 缺少 `{}`: {}", case.name, pat, report.html);
+                assert!(
+                    report.html.contains(pat),
+                    "[{}] 缺少 `{}`: {}",
+                    case.name,
+                    pat,
+                    report.html
+                );
             }
             for pat in case.must_not_contain {
                 assert!(

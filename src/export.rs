@@ -120,7 +120,12 @@ pub fn export_markdown_with_report(md: &str, opts: &ExportOptions) -> ExportRepo
     } else {
         body
     };
-    ExportReport { html, failed_images, removed_tags, removed_attrs }
+    ExportReport {
+        html,
+        failed_images,
+        removed_tags,
+        removed_attrs,
+    }
 }
 
 #[derive(Clone)]
@@ -140,7 +145,12 @@ struct TocBuilder {
 impl TocBuilder {
     fn prescan(md: &str, opts: Options) -> Self {
         let (headings, fm_title, first_h1) = prescan_doc(md, opts);
-        Self { headings, heading_idx: 0, fm_title, first_h1 }
+        Self {
+            headings,
+            heading_idx: 0,
+            fm_title,
+            first_h1,
+        }
     }
 
     fn doc_title(&self, fallback: &str) -> String {
@@ -339,7 +349,8 @@ impl<'a> ExportEventTranslator<'a> {
                 self.out_events.push(Event::Html(html.into()));
             }
             Event::End(TagEnd::Heading(level)) => {
-                self.out_events.push(Event::Html(format!("</h{}>\n", level as u8).into()));
+                self.out_events
+                    .push(Event::Html(format!("</h{}>\n", level as u8).into()));
             }
             Event::Start(Tag::Paragraph) => {
                 self.para.start_paragraph(&mut self.out_events);
@@ -357,7 +368,12 @@ impl<'a> ExportEventTranslator<'a> {
                     self.out_events.push(Event::End(TagEnd::BlockQuote(None)));
                 }
             }
-            Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
                 self.link_depth += 1;
                 self.para.push(
                     Event::Start(Tag::Link {
@@ -373,7 +389,12 @@ impl<'a> ExportEventTranslator<'a> {
                 self.link_depth = self.link_depth.saturating_sub(1);
                 self.para.push(Event::End(TagEnd::Link), &mut self.out_events);
             }
-            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
                 self.handle_image_start(link_type, dest_url, title, id);
             }
             Event::End(TagEnd::Image) => {
@@ -451,7 +472,8 @@ impl<'a> ExportEventTranslator<'a> {
     fn handle_text(&mut self, t: CowStr<'_>) {
         self.para.push_plain(&t);
         if self.in_image {
-            self.para.push(Event::Text(t.into_string().into()), &mut self.out_events);
+            self.para
+                .push(Event::Text(t.into_string().into()), &mut self.out_events);
             return;
         }
         let allow_auto = self.link_depth == 0;
@@ -509,16 +531,18 @@ fn prescan_doc(md: &str, opts: Options) -> (Vec<HeadingInfo>, Option<String>, Op
                 Event::SoftBreak | Event::HardBreak => h_buf.push(' '),
                 Event::End(TagEnd::Heading(_)) => {
                     let clean_text = expand_emojis_in_plain(h_buf.trim());
-                    let base = explicit_id
-                        .clone()
-                        .unwrap_or_else(|| markdown::slugify(&clean_text));
+                    let base = explicit_id.clone().unwrap_or_else(|| markdown::slugify(&clean_text));
                     let n = used.entry(base.clone()).or_insert(0);
                     let id = if *n == 0 { base } else { format!("{base}-{n}") };
                     *n += 1;
                     if *lv == 1 && first_h1.is_none() {
                         first_h1 = Some(clean_text.clone());
                     }
-                    headings.push(HeadingInfo { level: *lv, text: clean_text, id });
+                    headings.push(HeadingInfo {
+                        level: *lv,
+                        text: clean_text,
+                        id,
+                    });
                     heading_lvl = None;
                     h_buf.clear();
                 }
@@ -563,10 +587,7 @@ fn extract_front_matter_title(raw: &str) -> Option<String> {
             .or_else(|| trimmed.strip_prefix("title ="))
             .map(str::trim);
         if let Some(val) = rest {
-            let unquoted = val
-                .trim_matches('"')
-                .trim_matches('\'')
-                .trim();
+            let unquoted = val.trim_matches('"').trim_matches('\'').trim();
             if !unquoted.is_empty() {
                 return Some(unquoted.to_string());
             }
@@ -715,7 +736,12 @@ fn embed_image_if_local(url: &str, base_dir: Option<&Path>, failed: &mut Vec<Str
         }
         return url.to_string();
     };
-    let mime = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+    let mime = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
@@ -737,7 +763,11 @@ pub fn base64_encode(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[(n >> 18) & 63] as char);
         out.push(TABLE[(n >> 12) & 63] as char);
-        out.push(if chunk.len() > 1 { TABLE[(n >> 6) & 63] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) & 63] as char
+        } else {
+            '='
+        });
         out.push(if chunk.len() > 2 { TABLE[n & 63] as char } else { '=' });
     }
     out
@@ -750,11 +780,19 @@ fn into_owned_cow(c: CowStr<'_>) -> CowStr<'static> {
 fn into_owned_tag(tag: Tag<'_>) -> Tag<'static> {
     match tag {
         Tag::Paragraph => Tag::Paragraph,
-        Tag::Heading { level, id, classes, attrs } => Tag::Heading {
+        Tag::Heading {
+            level,
+            id,
+            classes,
+            attrs,
+        } => Tag::Heading {
             level,
             id: id.map(into_owned_cow),
             classes: classes.into_iter().map(into_owned_cow).collect(),
-            attrs: attrs.into_iter().map(|(k, v)| (into_owned_cow(k), v.map(into_owned_cow))).collect(),
+            attrs: attrs
+                .into_iter()
+                .map(|(k, v)| (into_owned_cow(k), v.map(into_owned_cow)))
+                .collect(),
         },
         Tag::BlockQuote(k) => Tag::BlockQuote(k),
         Tag::CodeBlock(kind) => Tag::CodeBlock(match kind {
@@ -777,13 +815,23 @@ fn into_owned_tag(tag: Tag<'_>) -> Tag<'static> {
         Tag::Strikethrough => Tag::Strikethrough,
         Tag::Superscript => Tag::Superscript,
         Tag::Subscript => Tag::Subscript,
-        Tag::Link { link_type, dest_url, title, id } => Tag::Link {
+        Tag::Link {
+            link_type,
+            dest_url,
+            title,
+            id,
+        } => Tag::Link {
             link_type,
             dest_url: into_owned_cow(dest_url),
             title: into_owned_cow(title),
             id: into_owned_cow(id),
         },
-        Tag::Image { link_type, dest_url, title, id } => Tag::Image {
+        Tag::Image {
+            link_type,
+            dest_url,
+            title,
+            id,
+        } => Tag::Image {
             link_type,
             dest_url: into_owned_cow(dest_url),
             title: into_owned_cow(title),
@@ -1025,9 +1073,18 @@ fn demo() {}
                 fallback_title: "默认标题".into(),
             },
         );
-        assert!(html.contains("<h1 id=\"my-id\">标题</h1>"), "HTML 中未找到预期标题 id：\n{html}");
-        assert!(!html.contains("{#my-id}"), "标题文字或 HTML 不应残留 {{#my-id}}：\n{html}");
-        assert!(html.contains("<a href=\"#my-id\">标题</a>"), "TOC 应链接到 #my-id：\n{html}");
+        assert!(
+            html.contains("<h1 id=\"my-id\">标题</h1>"),
+            "HTML 中未找到预期标题 id：\n{html}"
+        );
+        assert!(
+            !html.contains("{#my-id}"),
+            "标题文字或 HTML 不应残留 {{#my-id}}：\n{html}"
+        );
+        assert!(
+            html.contains("<a href=\"#my-id\">标题</a>"),
+            "TOC 应链接到 #my-id：\n{html}"
+        );
 
         let frag = to_html_fragment("# 标题 {#my-id}", None, false);
         assert!(frag.contains("<h1 id=\"my-id\">标题</h1>"));
@@ -1067,7 +1124,14 @@ fn demo() {}
         assert!(report.html.contains("src=\"https://example.com/ok.png\""));
         assert_eq!(
             report.failed_images,
-            vec!["missing1.png", "missing2.png", "missing3.png", "missing4.png", "missing5.png", "missing6.png"]
+            vec![
+                "missing1.png",
+                "missing2.png",
+                "missing3.png",
+                "missing4.png",
+                "missing5.png",
+                "missing6.png"
+            ]
         );
 
         let notice = format_failed_images_notice(&report.failed_images).unwrap();
@@ -1078,7 +1142,10 @@ fn demo() {}
         assert!(!notice.contains("missing6.png"));
 
         let notice_two = format_failed_images_notice(&report.failed_images[..2]).unwrap();
-        assert_eq!(notice_two, "导出成功，但有 2 张图片无法内嵌：missing1.png、missing2.png");
+        assert_eq!(
+            notice_two,
+            "导出成功，但有 2 张图片无法内嵌：missing1.png、missing2.png"
+        );
         assert!(format_failed_images_notice(&[]).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1196,8 +1263,16 @@ fn main() {
                 fallback_title: "正常文档".into(),
             },
         );
-        assert!(report.removed_tags.is_empty(), "不应误删标签: {:?}", report.removed_tags);
-        assert!(report.removed_attrs.is_empty(), "不应误删属性: {:?}", report.removed_attrs);
+        assert!(
+            report.removed_tags.is_empty(),
+            "不应误删标签: {:?}",
+            report.removed_tags
+        );
+        assert!(
+            report.removed_attrs.is_empty(),
+            "不应误删属性: {:?}",
+            report.removed_attrs
+        );
         assert!(format_export_warning(&[], &report.removed_tags, &report.removed_attrs).is_none());
         assert!(report.html.contains(r#"<nav class="toc">"#));
         assert!(report.html.contains("alert-note"));

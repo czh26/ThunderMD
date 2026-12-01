@@ -42,7 +42,16 @@ pub fn open_default(target: &str) -> Result<(), String> {
 
     let op = to_wide_nul("open");
     let file = to_wide_nul(&clean);
-    let ret = unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
     if (ret as isize) <= 32 {
         Err(format!("无法打开：{clean}"))
     } else {
@@ -53,7 +62,9 @@ pub fn open_default(target: &str) -> Result<(), String> {
 /// 将文件或目录移动到 Windows 回收站（需要调用方先做二次确认）。
 #[allow(dead_code)]
 pub fn move_to_trash(path: &Path) -> Result<(), String> {
-    use windows_sys::Win32::UI::Shell::{FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW, SHFileOperationW};
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
 
     let clean = clean_path(path);
     let mut wide: Vec<u16> = clean.as_os_str().encode_wide().collect();
@@ -81,7 +92,7 @@ pub fn move_to_trash(path: &Path) -> Result<(), String> {
 /// 在 Windows 11 上通过 DWM 属性恢复无边框窗口圆角与系统阴影；在 Windows 10 或不支持环境返回 `false`。
 pub fn try_enable_rounded_corners(wh: &impl raw_window_handle::HasWindowHandle) -> bool {
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
 
     let Some(hwnd_raw) = extract_hwnd(wh) else {
         return false;
@@ -116,7 +127,7 @@ pub fn extract_hwnd(wh: &impl raw_window_handle::HasWindowHandle) -> Option<isiz
 pub fn restore_and_focus_hwnd(hwnd_raw: isize) {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindowAsync, SW_RESTORE,
+        BringWindowToTop, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
     };
 
     if hwnd_raw == 0 {
@@ -136,7 +147,7 @@ pub fn restore_and_focus_hwnd(hwnd_raw: isize) {
 pub fn bring_window_to_front(wh: &impl raw_window_handle::HasWindowHandle) {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        BringWindowToTop, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
 
     let Some(hwnd_raw) = extract_hwnd(wh) else {
@@ -164,6 +175,5 @@ pub fn app_env(suffix: &str) -> Option<String> {
 
 /// 读取 OS 字符串环境变量（优先 `THUNDERMD_<suffix>`，兼容回退旧前缀 `MDPAD_<suffix>`）。
 pub fn app_env_os(suffix: &str) -> Option<std::ffi::OsString> {
-    std::env::var_os(format!("THUNDERMD_{suffix}"))
-        .or_else(|| std::env::var_os(format!("MDPAD_{suffix}")))
+    std::env::var_os(format!("THUNDERMD_{suffix}")).or_else(|| std::env::var_os(format!("MDPAD_{suffix}")))
 }

@@ -104,7 +104,11 @@ pub fn parse_html_tag(raw: &str) -> Option<HtmlTag> {
                         decode_basic_entities(body)
                     }
                 } else {
-                    let v_len = after_eq.as_bytes().iter().take_while(|b| !b.is_ascii_whitespace()).count();
+                    let v_len = after_eq
+                        .as_bytes()
+                        .iter()
+                        .take_while(|b| !b.is_ascii_whitespace())
+                        .count();
                     let v = &after_eq[..v_len];
                     rest = after_eq[v_len..].trim_start();
                     decode_basic_entities(v)
@@ -118,7 +122,12 @@ pub fn parse_html_tag(raw: &str) -> Option<HtmlTag> {
         }
     }
 
-    Some(HtmlTag { name, closing, self_closing, attrs })
+    Some(HtmlTag {
+        name,
+        closing,
+        self_closing,
+        attrs,
+    })
 }
 
 pub fn parse_css_color(raw: &str) -> Option<Color32> {
@@ -131,7 +140,12 @@ pub fn parse_css_color(raw: &str) -> Option<Color32> {
         let nibble = |idx| u8::from_str_radix(&hex[idx..idx + 1], 16).ok().map(|v| v * 17);
         return match hex.len() {
             3 => Some(Color32::from_rgb(nibble(0)?, nibble(1)?, nibble(2)?)),
-            4 => Some(Color32::from_rgba_unmultiplied(nibble(0)?, nibble(1)?, nibble(2)?, nibble(3)?)),
+            4 => Some(Color32::from_rgba_unmultiplied(
+                nibble(0)?,
+                nibble(1)?,
+                nibble(2)?,
+                nibble(3)?,
+            )),
             6 => Some(Color32::from_rgb(h(0)?, h(2)?, h(4)?)),
             8 => Some(Color32::from_rgba_unmultiplied(h(0)?, h(2)?, h(4)?, h(6)?)),
             _ => None,
@@ -295,7 +309,8 @@ mod tests {
 
     #[test]
     fn parse_tags_and_strip_event_handlers() {
-        let t = parse_html_tag(r#"<span style="color: #f0a; background-color: rgb(10, 20, 30)" onclick="evil()">"#).unwrap();
+        let t = parse_html_tag(r#"<span style="color: #f0a; background-color: rgb(10, 20, 30)" onclick="evil()">"#)
+            .unwrap();
         assert_eq!(t.name, "span");
         assert!(!t.closing);
         assert!(t.attr("onclick").is_none());

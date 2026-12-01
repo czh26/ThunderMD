@@ -2,9 +2,8 @@
 
 use crate::theme::{EditorPalette, ThemeId};
 use eframe::egui::{
-    self,
+    self, Color32, FontId, Galley, Stroke, TextFormat,
     text::{ByteIndex, LayoutJob, LayoutSection},
-    Color32, FontId, Galley, Stroke, TextFormat,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -283,7 +282,11 @@ pub fn apply_find_overlay(
 }
 
 fn fmt(font: &FontId, color: Color32) -> TextFormat {
-    TextFormat { font_id: font.clone(), color, ..Default::default() }
+    TextFormat {
+        font_id: font.clone(),
+        color,
+        ..Default::default()
+    }
 }
 
 fn push(job: &mut LayoutJob, s: &str, format: TextFormat) {
@@ -302,7 +305,10 @@ enum FrontKind {
 fn build(text: &str, theme: ThemeId, font: &FontId) -> LayoutJob {
     let p = &theme.spec().editor;
     let mut job = LayoutJob::default();
-    let code_fmt = TextFormat { background: p.code_bg, ..fmt(font, p.code) };
+    let code_fmt = TextFormat {
+        background: p.code_bg,
+        ..fmt(font, p.code)
+    };
     let mut in_fence = false;
     // Front Matter：文档开头的 YAML (---) 或 TOML (+++)
     let mut front = if text.starts_with("---\n") || text.starts_with("---\r\n") {
@@ -379,7 +385,14 @@ fn build(text: &str, theme: ThemeId, font: &FontId) -> LayoutJob {
             continue;
         }
         if trimmed.starts_with('>') {
-            push(&mut job, line, TextFormat { italics: true, ..fmt(font, p.quote) });
+            push(
+                &mut job,
+                line,
+                TextFormat {
+                    italics: true,
+                    ..fmt(font, p.quote)
+                },
+            );
             continue;
         }
         if is_rule(trimmed) {
@@ -391,7 +404,9 @@ fn build(text: &str, theme: ThemeId, font: &FontId) -> LayoutJob {
             continue;
         }
         // 脚注定义  [^label]: ...
-        if trimmed.starts_with("[^") && let Some(end) = trimmed.find("]:") {
+        if trimmed.starts_with("[^")
+            && let Some(end) = trimmed.find("]:")
+        {
             let indent = content.len() - trimmed.len();
             let cut = indent + end + 2;
             push(&mut job, &line[..cut], fmt(font, p.link));
@@ -497,9 +512,7 @@ fn is_heading(s: &str) -> bool {
 
 fn is_rule(s: &str) -> bool {
     let compact: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    compact.len() >= 3
-        && matches!(compact[0], b'-' | b'*' | b'_')
-        && compact.iter().all(|&b| b == compact[0])
+    compact.len() >= 3 && matches!(compact[0], b'-' | b'*' | b'_') && compact.iter().all(|&b| b == compact[0])
 }
 
 fn list_marker_len(s: &str) -> usize {
@@ -519,7 +532,8 @@ fn list_marker_len(s: &str) -> usize {
     };
     // 任务列表 "- [ ] " / "- [x] "
     let rest = &b[base..];
-    if rest.len() >= 4 && rest[0] == b'[' && matches!(rest[1], b' ' | b'x' | b'X') && rest[2] == b']' && rest[3] == b' ' {
+    if rest.len() >= 4 && rest[0] == b'[' && matches!(rest[1], b' ' | b'x' | b'X') && rest[2] == b']' && rest[3] == b' '
+    {
         base + 4
     } else {
         base
@@ -569,7 +583,13 @@ fn inline(job: &mut LayoutJob, s: &str, p: &EditorPalette, font: &FontId, code_f
                         && b.get(close + 3) != Some(&b[i])
                         && (b[i] == b'*' || !b.get(close + 3).is_some_and(u8::is_ascii_alphanumeric))
                     {
-                        span = Some((close + 3, TextFormat { italics: true, ..fmt(font, p.bold) }));
+                        span = Some((
+                            close + 3,
+                            TextFormat {
+                                italics: true,
+                                ..fmt(font, p.bold)
+                            },
+                        ));
                     }
                 }
                 // 2. 两个 * / _ 粗体
@@ -590,7 +610,13 @@ fn inline(job: &mut LayoutJob, s: &str, p: &EditorPalette, font: &FontId, code_f
                     if let Some(end) = s[i + 1..].find(ch) {
                         let close = i + 1 + end;
                         if end > 0 && !b[close - 1].is_ascii_whitespace() && b.get(close + 1) != Some(&b[i]) {
-                            span = Some((close + 1, TextFormat { italics: true, ..fmt(font, p.normal) }));
+                            span = Some((
+                                close + 1,
+                                TextFormat {
+                                    italics: true,
+                                    ..fmt(font, p.normal)
+                                },
+                            ));
                         }
                     }
                 }
@@ -600,20 +626,36 @@ fn inline(job: &mut LayoutJob, s: &str, p: &EditorPalette, font: &FontId, code_f
                     && end > 0
                 {
                     let f = fmt(font, p.quote);
-                    span = Some((i + end + 4, TextFormat { strikethrough: Stroke::new(1.0, p.quote), ..f }));
+                    span = Some((
+                        i + end + 4,
+                        TextFormat {
+                            strikethrough: Stroke::new(1.0, p.quote),
+                            ..f
+                        },
+                    ));
                 }
             }
             b'=' if b.get(i + 1) == Some(&b'=') => {
                 if let Some(end) = s[i + 2..].find("==")
                     && end > 0
                 {
-                    span = Some((i + end + 4, TextFormat { background: p.mark_bg, ..fmt(font, p.normal) }));
+                    span = Some((
+                        i + end + 4,
+                        TextFormat {
+                            background: p.mark_bg,
+                            ..fmt(font, p.normal)
+                        },
+                    ));
                 }
             }
             b':' => {
                 // :emoji: 短码
                 let rest = &b[i + 1..];
-                let n = rest.iter().take(40).take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'+' | b'-')).count();
+                let n = rest
+                    .iter()
+                    .take(40)
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'+' | b'-'))
+                    .count();
                 if n > 0 && rest.get(n) == Some(&b':') && emojis::get_by_shortcode(&s[i + 1..i + 1 + n]).is_some() {
                     span = Some((i + n + 2, fmt(font, p.marker)));
                 }
@@ -672,7 +714,11 @@ mod tests {
             text,
             ThemeId::ZenHorizon,
             &FontId::monospace(15.0),
-            Some(FindOverlay { matches: &matches, current: Some(1), key: 42 }),
+            Some(FindOverlay {
+                matches: &matches,
+                current: Some(1),
+                key: 42,
+            }),
         );
         assert_eq!(job.text, text);
         let mut cursor = 0usize;
@@ -716,7 +762,13 @@ mod tests {
         let spans: Vec<(&str, bool, Color32)> = job
             .sections
             .iter()
-            .map(|s| (&job.text[s.byte_range.start.0..s.byte_range.end.0], s.format.italics, s.format.color))
+            .map(|s| {
+                (
+                    &job.text[s.byte_range.start.0..s.byte_range.end.0],
+                    s.format.italics,
+                    s.format.color,
+                )
+            })
             .collect();
 
         assert!(

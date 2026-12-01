@@ -75,7 +75,11 @@ impl FindState {
             return;
         }
         let spec = self.spec();
-        if self.cached_key.as_ref().is_some_and(|(v, s)| *v == doc_version && *s == spec) {
+        if self
+            .cached_key
+            .as_ref()
+            .is_some_and(|(v, s)| *v == doc_version && *s == spec)
+        {
             return;
         }
 
@@ -133,11 +137,7 @@ impl FindState {
             self.current = 0;
             return;
         }
-        self.current = self
-            .matches
-            .iter()
-            .position(|r| r.start >= byte_off)
-            .unwrap_or(0);
+        self.current = self.matches.iter().position(|r| r.start >= byte_off).unwrap_or(0);
     }
 }
 
@@ -290,15 +290,27 @@ pub fn bar_ui(ui: &mut egui::Ui, state: &mut FindState) -> Option<FindAction> {
                     action = Some(FindAction::Close);
                 }
 
-                if ui.selectable_label(state.case_sensitive, "Aa").on_hover_text("区分大小写").clicked() {
+                if ui
+                    .selectable_label(state.case_sensitive, "Aa")
+                    .on_hover_text("区分大小写")
+                    .clicked()
+                {
                     state.case_sensitive = !state.case_sensitive;
                     state.invalidate();
                 }
-                if ui.selectable_label(state.whole_word, "W").on_hover_text("全词匹配").clicked() {
+                if ui
+                    .selectable_label(state.whole_word, "W")
+                    .on_hover_text("全词匹配")
+                    .clicked()
+                {
                     state.whole_word = !state.whole_word;
                     state.invalidate();
                 }
-                if ui.selectable_label(state.use_regex, ".*").on_hover_text("正则表达式").clicked() {
+                if ui
+                    .selectable_label(state.use_regex, ".*")
+                    .on_hover_text("正则表达式")
+                    .clicked()
+                {
                     state.use_regex = !state.use_regex;
                     state.invalidate();
                 }
@@ -367,15 +379,26 @@ mod tests {
     #[test]
     fn plain_case_and_cjk_search() {
         let text = "Hello world, hello 世界, HELLO!";
-        let spec = QuerySpec { query: "hello".into(), case_sensitive: false, whole_word: false, use_regex: false };
+        let spec = QuerySpec {
+            query: "hello".into(),
+            case_sensitive: false,
+            whole_word: false,
+            use_regex: false,
+        };
         let m = compute_matches(text, &spec).unwrap();
         assert_eq!(m.len(), 3);
 
-        let spec_case = QuerySpec { case_sensitive: true, ..spec.clone() };
+        let spec_case = QuerySpec {
+            case_sensitive: true,
+            ..spec.clone()
+        };
         let m2 = compute_matches(text, &spec_case).unwrap();
         assert_eq!(m2.len(), 1);
 
-        let spec_cjk = QuerySpec { query: "世界".into(), ..spec };
+        let spec_cjk = QuerySpec {
+            query: "世界".into(),
+            ..spec
+        };
         let m3 = compute_matches(text, &spec_cjk).unwrap();
         assert_eq!(m3.len(), 1);
         assert_eq!(&text[m3[0].clone()], "世界");
@@ -384,12 +407,22 @@ mod tests {
     #[test]
     fn whole_word_and_regex_capture_replace() {
         let text = "word wording word_2 用word写";
-        let spec = QuerySpec { query: "word".into(), case_sensitive: true, whole_word: true, use_regex: false };
+        let spec = QuerySpec {
+            query: "word".into(),
+            case_sensitive: true,
+            whole_word: true,
+            use_regex: false,
+        };
         let m = compute_matches(text, &spec).unwrap();
         assert_eq!(m.len(), 2);
 
         let src = "foo-12 bar-34";
-        let rspec = QuerySpec { query: r"([a-z]+)-(\d+)".into(), case_sensitive: true, whole_word: false, use_regex: true };
+        let rspec = QuerySpec {
+            query: r"([a-z]+)-(\d+)".into(),
+            case_sensitive: true,
+            whole_word: false,
+            use_regex: true,
+        };
         let rm = compute_matches(src, &rspec).unwrap();
         assert_eq!(rm.len(), 2);
         let (replaced, count) = replace_all(src, &rm, "$2:$1", &rspec).unwrap();
@@ -397,7 +430,12 @@ mod tests {
         assert_eq!(replaced, "12:foo 34:bar");
 
         // 非正则模式下 `$1` 保持字面量
-        let lit_spec = QuerySpec { query: "12".into(), case_sensitive: true, whole_word: false, use_regex: false };
+        let lit_spec = QuerySpec {
+            query: "12".into(),
+            case_sensitive: true,
+            whole_word: false,
+            use_regex: false,
+        };
         let lm = compute_matches(src, &lit_spec).unwrap();
         let (lit_out, _) = replace_one(src, lm[0].clone(), "$1", &lit_spec).unwrap();
         assert_eq!(lit_out, "foo-$1 bar-34");
@@ -405,7 +443,12 @@ mod tests {
 
     #[test]
     fn invalid_regex_returns_err_without_panic() {
-        let spec = QuerySpec { query: "([unclosed".into(), case_sensitive: false, whole_word: false, use_regex: true };
+        let spec = QuerySpec {
+            query: "([unclosed".into(),
+            case_sensitive: false,
+            whole_word: false,
+            use_regex: true,
+        };
         assert!(compute_matches("abc", &spec).is_err());
     }
 }

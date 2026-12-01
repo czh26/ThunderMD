@@ -15,7 +15,7 @@ use crate::settings::{Settings, SidebarTab, ViewMode};
 use crate::sidebar::{SidebarAction, SidebarState};
 use crate::single_instance::{self, SingleInstanceHost};
 use crate::stats::StatsOptions;
-use crate::theme::{self, ThemeId, SIDEBAR_DEFAULT_W, STATUS_BAR_H, TOP_BAR_H};
+use crate::theme::{self, SIDEBAR_DEFAULT_W, STATUS_BAR_H, TOP_BAR_H, ThemeId};
 use crate::window_frame::{self, WindowControlBtn};
 use crate::winutil;
 use eframe::egui::{self, Frame, Rect, ViewportCommand};
@@ -125,11 +125,19 @@ impl MdApp {
 
         let bench_out = winutil::app_env_os("BENCH_OUT").map(PathBuf::from);
         let test_cmds: Vec<String> = winutil::app_env("TEST_COMMANDS")
-            .map(|s| s.split(';').map(str::trim).filter(|c| !c.is_empty()).map(str::to_string).collect())
+            .map(|s| {
+                s.split(';')
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
             .unwrap_or_default();
 
-        let mut settings: Settings =
-            cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
+        let mut settings: Settings = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+            .unwrap_or_default();
         settings.migrate_legacy_defaults();
 
         if is_test {
@@ -175,10 +183,19 @@ impl MdApp {
         } else {
             file_assoc::query_status()
         };
-        let dwm_rounded = if use_system_titlebar { true } else { winutil::try_enable_rounded_corners(cc) };
+        let dwm_rounded = if use_system_titlebar {
+            true
+        } else {
+            winutil::try_enable_rounded_corners(cc)
+        };
         let test_hover_btn = winutil::app_env("TEST_HOVER").and_then(|s| WindowControlBtn::from_env_str(&s));
         let test_unfocused = winutil::app_env("TEST_UNFOCUSED").as_deref() == Some("1");
-        let shot = shot_path.map(|path| ShotRunner { path, frames: 0, commands: test_cmds, ran_commands: false });
+        let shot = shot_path.map(|path| ShotRunner {
+            path,
+            frames: 0,
+            commands: test_cmds,
+            ran_commands: false,
+        });
         let bench = bench_mode.map(|mode| BenchRunner::new(mode, bench_out));
         let needs_custom_fonts = !settings.preview_font_family.is_empty()
             || !settings.editor_font_family.is_empty()
@@ -317,7 +334,10 @@ impl MdApp {
     }
 
     fn parse_opts(&self) -> ParseOptions {
-        ParseOptions { sup_sub: self.settings.sup_sub, front_matter: self.settings.front_matter }
+        ParseOptions {
+            sup_sub: self.settings.sup_sub,
+            front_matter: self.settings.front_matter,
+        }
     }
 
     fn font_choice(&self) -> FontChoice {
@@ -377,7 +397,11 @@ impl MdApp {
 
     fn on_single_instance_toggled(&mut self, ctx: &egui::Context) {
         single_instance::save_startup_single_instance(APP_NAME, self.settings.single_instance);
-        if self.settings.single_instance && self.single_instance.is_none() && self.shot.is_none() && self.bench.is_none() {
+        if self.settings.single_instance
+            && self.single_instance.is_none()
+            && self.shot.is_none()
+            && self.bench.is_none()
+        {
             self.single_instance = single_instance::try_claim_host_runtime(ctx.clone(), self.hwnd_raw);
         }
     }
@@ -521,11 +545,13 @@ impl eframe::App for MdApp {
             if doc.find.open {
                 doc.find.ensure_updated(ctx, &doc.text, doc.version, false);
             }
-            doc.stats.ensure_full(ctx, &doc.text, doc.version, stats_opts, doc.last_edit_at);
+            doc.stats
+                .ensure_full(ctx, &doc.text, doc.version, stats_opts, doc.last_edit_at);
             let sel_bytes = (sel_chars.start < sel_chars.end).then(|| {
                 editor::char_to_byte(&doc.text, sel_chars.start)..editor::char_to_byte(&doc.text, sel_chars.end)
             });
-            doc.stats.update_selection(&doc.text, doc.version, sel_bytes, stats_opts);
+            doc.stats
+                .update_selection(&doc.text, doc.version, sel_bytes, stats_opts);
         }
 
         if !self.doc().is_special()
@@ -539,7 +565,14 @@ impl eframe::App for MdApp {
             let opts = self.parse_opts();
             let immediate = self.settings.mode != ViewMode::Edit;
             let doc = self.doc_mut();
-            let pcfg = ParseConfig { theme, font_size, line_height, para_spacing, opts: &opts, immediate };
+            let pcfg = ParseConfig {
+                theme,
+                font_size,
+                line_height,
+                para_spacing,
+                opts: &opts,
+                immediate,
+            };
             doc.ensure_parsed(ctx, &pcfg);
         }
 
@@ -580,8 +613,7 @@ impl eframe::App for MdApp {
         }
         let ppp = ctx.pixels_per_point().max(1.0);
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let bot_occluded_px =
-            window_frame::bottom_frame_occluded_px(self.use_system_titlebar_active, maximized, ppp);
+        let bot_occluded_px = window_frame::bottom_frame_occluded_px(self.use_system_titlebar_active, maximized, ppp);
         let status_panel_h = STATUS_BAR_H + bot_occluded_px / ppp;
         egui::Panel::bottom("status_bar")
             .exact_size(status_panel_h)

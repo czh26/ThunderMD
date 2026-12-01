@@ -2,19 +2,19 @@
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontTweak};
 use read_fonts::{
+    FontData as RfFontData, FontRead, FontRef, TableProvider,
     tables::{
         name::{Name, NameId},
         os2::{Os2, SelectionFlags},
     },
     types::GlyphId,
-    FontData as RfFontData, FontRead, FontRef, TableProvider,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 
 static FONT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -47,7 +47,11 @@ impl FontCatalog {
     }
 
     pub fn mono_names(&self) -> Vec<String> {
-        self.families.values().filter(|f| f.is_mono).map(|f| f.name.clone()).collect()
+        self.families
+            .values()
+            .filter(|f| f.is_mono)
+            .map(|f| f.name.clone())
+            .collect()
     }
 }
 
@@ -172,22 +176,34 @@ fn parse_face_at(file: &mut File, face_offset: u64, ttc_index: u32) -> Option<Pa
             && let Ok(os2) = Os2::read(RfFontData::new(&os2_bytes))
         {
             weight = os2.us_weight_class();
-            italic = os2.fs_selection().intersects(SelectionFlags::ITALIC | SelectionFlags::OBLIQUE);
+            italic = os2
+                .fs_selection()
+                .intersects(SelectionFlags::ITALIC | SelectionFlags::OBLIQUE);
             is_mono = os2.panose_10().get(3) == Some(&9);
         }
     }
 
-    Some(ParsedFace { family, weight, italic, is_mono, ttc_index })
+    Some(ParsedFace {
+        family,
+        weight,
+        italic,
+        is_mono,
+        ttc_index,
+    })
 }
 
 fn scan_file(path: &Path) -> Vec<ParsedFace> {
-    let Ok(mut file) = File::open(path) else { return Vec::new() };
+    let Ok(mut file) = File::open(path) else {
+        return Vec::new();
+    };
     let mut head = [0u8; 12];
     if file.read_exact(&mut head).is_err() {
         return Vec::new();
     }
     if &head[0..4] == b"ttcf" {
-        let Some(num_fonts) = read_be_u32(&head, 8) else { return Vec::new() };
+        let Some(num_fonts) = read_be_u32(&head, 8) else {
+            return Vec::new();
+        };
         let count = (num_fonts as usize).min(64);
         let mut offsets = vec![0u8; count * 4];
         if file.read_exact(&mut offsets).is_err() {
@@ -226,7 +242,10 @@ pub fn scan_system_fonts() -> FontCatalog {
                 if face.italic {
                     continue;
                 }
-                let loc = FontFaceLoc { path: path.clone(), ttc_index: face.ttc_index };
+                let loc = FontFaceLoc {
+                    path: path.clone(),
+                    ttc_index: face.ttc_index,
+                };
                 let info = families.entry(face.family.clone()).or_insert_with(|| FontFamilyInfo {
                     name: face.family.clone(),
                     regular: None,
@@ -252,8 +271,7 @@ pub fn scan_system_fonts() -> FontCatalog {
 pub fn start_scan(ctx: egui::Context) -> mpsc::Receiver<FontCatalog> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let cat = std::panic::catch_unwind(std::panic::AssertUnwindSafe(scan_system_fonts))
-            .unwrap_or_default();
+        let cat = std::panic::catch_unwind(std::panic::AssertUnwindSafe(scan_system_fonts)).unwrap_or_default();
         let _ = tx.send(cat);
         ctx.request_repaint();
     });
@@ -439,9 +457,8 @@ impl BlobCache {
     ) -> Option<(Arc<Vec<u8>>, Option<VerticalMetrics>)> {
         let raw = self.read_raw(&loc.path)?;
         let orig_m = read_vertical_metrics(&raw, loc.ttc_index);
-        let should_sync = sync_target.filter(|cm| {
-            orig_m.is_some_and(|om| !om.has_cjk && (om.mid_factor() - cm.mid_factor()).abs() > 0.02)
-        });
+        let should_sync = sync_target
+            .filter(|cm| orig_m.is_some_and(|om| !om.has_cjk && (om.mid_factor() - cm.mid_factor()).abs() > 0.02));
         if let Some(cm) = should_sync {
             let key = (loc.path.clone(), loc.ttc_index);
             if let Some(cached) = self.synced.get(&key) {
@@ -480,7 +497,10 @@ fn load_default_loc(
     files: &[&str],
 ) -> Option<(FontFaceLoc, Arc<Vec<u8>>, Option<VerticalMetrics>)> {
     for f in files {
-        let loc = FontFaceLoc { path: dir.join(f), ttc_index: 0 };
+        let loc = FontFaceLoc {
+            path: dir.join(f),
+            ttc_index: 0,
+        };
         if let Some((blob, m)) = caches.resolve_blob(&loc, None) {
             return Some((loc, blob, m));
         }
@@ -497,7 +517,10 @@ fn load_default(
     sync_target: Option<VerticalMetrics>,
 ) -> (Option<String>, Option<VerticalMetrics>) {
     for f in files {
-        let loc = FontFaceLoc { path: dir.join(f), ttc_index: 0 };
+        let loc = FontFaceLoc {
+            path: dir.join(f),
+            ttc_index: 0,
+        };
         if let Some((blob, m)) = caches.resolve_blob(&loc, sync_target) {
             return (Some(register_font(fonts, name, blob, loc.ttc_index, None)), m);
         }
@@ -521,7 +544,10 @@ fn resolve_role_loc(
         return Some((loc.clone(), true));
     }
     for f in default_files {
-        let loc = FontFaceLoc { path: dir.join(f), ttc_index: 0 };
+        let loc = FontFaceLoc {
+            path: dir.join(f),
+            ttc_index: 0,
+        };
         if loc.path.is_file() {
             return Some((loc, false));
         }
@@ -562,7 +588,10 @@ fn cjk_for_mid(
     {
         let delta = tmid - cm.mid_factor();
         if delta.abs() > 0.015 {
-            let tw = FontTweak { y_offset_factor: delta.clamp(-0.4, 0.4), ..Default::default() };
+            let tw = FontTweak {
+                y_offset_factor: delta.clamp(-0.4, 0.4),
+                ..Default::default()
+            };
             return Some(register_font(fonts, role_name, Arc::clone(blob), *idx, Some(&tw)));
         }
     }
@@ -585,9 +614,11 @@ pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: 
         .then(|| catalog.and_then(|c| c.families.get(&choice.code)))
         .flatten();
 
-    let (cjk, cjk_blob, cjk_metrics) = if let Some((loc, blob, m)) =
-        load_default_loc(&mut caches, &dir, &["msyh.ttc", "msyh.ttf", "Deng.ttf", "simhei.ttf", "simsun.ttc"])
-    {
+    let (cjk, cjk_blob, cjk_metrics) = if let Some((loc, blob, m)) = load_default_loc(
+        &mut caches,
+        &dir,
+        &["msyh.ttc", "msyh.ttf", "Deng.ttf", "simhei.ttf", "simsun.ttc"],
+    ) {
         let name = register_font(&mut fonts, "cjk", Arc::clone(&blob), loc.ttc_index, None);
         (Some(name), Some((blob, loc.ttc_index)), m)
     } else {
@@ -596,9 +627,12 @@ pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: 
     let (symbol, _) = load_default(&mut fonts, &mut caches, &dir, "symbol", &["seguisym.ttf"], None);
 
     let ui_reg_loc = resolve_role_loc(custom_preview, false, &dir, &["segoeui.ttf"]);
-    let ui_reg_sync = if ui_reg_loc.as_ref().is_some_and(|(_, c)| *c) { cjk_metrics } else { None };
-    let (ui_regular, ui_eff_m) =
-        load_primary(&mut fonts, &mut caches, "ui-regular", "segoe", ui_reg_loc, ui_reg_sync);
+    let ui_reg_sync = if ui_reg_loc.as_ref().is_some_and(|(_, c)| *c) {
+        cjk_metrics
+    } else {
+        None
+    };
+    let (ui_regular, ui_eff_m) = load_primary(&mut fonts, &mut caches, "ui-regular", "segoe", ui_reg_loc, ui_reg_sync);
 
     let ui_bold_loc = resolve_role_loc(custom_preview, true, &dir, &["segoeuib.ttf"]);
     let ui_bold_sync = if custom_preview.is_some() { cjk_metrics } else { None };
@@ -618,14 +652,19 @@ pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: 
             ..Default::default()
         });
         let name = if is_custom { "ui-bold" } else { "segoe-bold" };
-        (Some(register_font(&mut fonts, name, blob, loc.ttc_index, tweak.as_ref())), m)
+        (
+            Some(register_font(&mut fonts, name, blob, loc.ttc_index, tweak.as_ref())),
+            m,
+        )
     } else {
         (None, None)
     };
 
-    let cjk_bold = if let Some((loc, blob, cbm)) =
-        load_default_loc(&mut caches, &dir, &["msyhbd.ttc", "msyhbd.ttf", "Dengb.ttf", "simhei.ttf"])
-    {
+    let cjk_bold = if let Some((loc, blob, cbm)) = load_default_loc(
+        &mut caches,
+        &dir,
+        &["msyhbd.ttc", "msyhbd.ttf", "Dengb.ttf", "simhei.ttf"],
+    ) {
         let y_delta = if ui_bold_eff_m.is_some_and(|bm| !bm.has_cjk)
             && let (Some(um), Some(cm)) = (ui_eff_m, cbm)
             && (um.mid_factor() - cm.mid_factor()).abs() > 0.015
@@ -645,29 +684,46 @@ pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: 
     };
 
     let code_loc = resolve_role_loc(custom_code, false, &dir, &["consola.ttf"]);
-    let (mono_code, mono_eff_m) =
-        load_primary(&mut fonts, &mut caches, "code-mono", "consolas", code_loc.clone(), cjk_metrics);
+    let (mono_code, mono_eff_m) = load_primary(
+        &mut fonts,
+        &mut caches,
+        "code-mono",
+        "consolas",
+        code_loc.clone(),
+        cjk_metrics,
+    );
 
-    let (code_inline, code_post_m, applied_inline_delta) =
-        if let Some((loc, is_custom)) = code_loc
-            && let Some((blob, post_m)) = caches.resolve_blob(&loc, cjk_metrics)
-        {
-            let inline_delta = ui_eff_m
-                .zip(post_m)
-                .map(|(u, k)| (u.mid_factor() - k.mid_factor()).clamp(-0.35, 0.35))
-                .unwrap_or(0.0);
-            let tweak = (inline_delta.abs() > 0.025)
-                .then(|| FontTweak { y_offset_factor: inline_delta, ..Default::default() });
-            let applied = tweak.as_ref().map_or(0.0, |t| t.y_offset_factor);
-            let name = if is_custom { "code-inline" } else { "consolas-inline" };
-            (Some(register_font(&mut fonts, name, blob, loc.ttc_index, tweak.as_ref())), post_m, applied)
-        } else {
-            (None, None, 0.0)
-        };
+    let (code_inline, code_post_m, applied_inline_delta) = if let Some((loc, is_custom)) = code_loc
+        && let Some((blob, post_m)) = caches.resolve_blob(&loc, cjk_metrics)
+    {
+        let inline_delta = ui_eff_m
+            .zip(post_m)
+            .map(|(u, k)| (u.mid_factor() - k.mid_factor()).clamp(-0.35, 0.35))
+            .unwrap_or(0.0);
+        let tweak = (inline_delta.abs() > 0.025).then(|| FontTweak {
+            y_offset_factor: inline_delta,
+            ..Default::default()
+        });
+        let applied = tweak.as_ref().map_or(0.0, |t| t.y_offset_factor);
+        let name = if is_custom { "code-inline" } else { "consolas-inline" };
+        (
+            Some(register_font(&mut fonts, name, blob, loc.ttc_index, tweak.as_ref())),
+            post_m,
+            applied,
+        )
+    } else {
+        (None, None, 0.0)
+    };
 
     let editor_loc = resolve_role_loc(custom_editor, false, &dir, &["consola.ttf"]);
-    let (editor_font, editor_eff_m) =
-        load_primary(&mut fonts, &mut caches, "editor-font", "consolas-editor", editor_loc, cjk_metrics);
+    let (editor_font, editor_eff_m) = load_primary(
+        &mut fonts,
+        &mut caches,
+        "editor-font",
+        "consolas-editor",
+        editor_loc,
+        cjk_metrics,
+    );
 
     let cjk_prop = cjk_for_mid(
         &mut fonts,
@@ -706,7 +762,11 @@ pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: 
         cjk_metrics,
     );
 
-    let defaults_prop = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let defaults_prop = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
     let defaults_mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
 
     let build = |front: &[&Option<String>], rest: &[String]| -> Vec<String> {
@@ -807,9 +867,18 @@ mod tests {
             min_bot = min_bot.min(r.bottom());
             max_bot = max_bot.max(r.bottom());
         }
-        assert!(max_y - min_y <= 0.5, "baseline mismatch in {family:?}: {min_y}..{max_y}");
-        assert!(max_top - min_top <= 0.5, "logical top mismatch in {family:?}: {min_top}..{max_top}");
-        assert!(max_bot - min_bot <= 0.5, "logical bottom mismatch in {family:?}: {min_bot}..{max_bot}");
+        assert!(
+            max_y - min_y <= 0.5,
+            "baseline mismatch in {family:?}: {min_y}..{max_y}"
+        );
+        assert!(
+            max_top - min_top <= 0.5,
+            "logical top mismatch in {family:?}: {min_top}..{max_top}"
+        );
+        assert!(
+            max_bot - min_bot <= 0.5,
+            "logical bottom mismatch in {family:?}: {min_bot}..{max_bot}"
+        );
 
         if check_mono {
             let w_i = glyphs.iter().find(|g| g.chr == 'i').unwrap().advance_width;
@@ -876,7 +945,10 @@ mod tests {
         let doc = crate::markdown::parse(
             sample,
             &th,
-            &crate::markdown::ParseOptions { sup_sub: false, front_matter: false },
+            &crate::markdown::ParseOptions {
+                sup_sub: false,
+                front_matter: false,
+            },
         );
         let crate::markdown::Block::Paragraph(inl) = &doc.blocks[0] else {
             panic!("expected paragraph");
@@ -919,7 +991,10 @@ mod tests {
         }
         assert!(max_y - min_y <= 0.5, "baseline mismatch: {min_y}..{max_y}");
         assert!(max_top - min_top <= 0.5, "logical top mismatch: {min_top}..{max_top}");
-        assert!(max_bot - min_bot <= 0.5, "logical bottom mismatch: {min_bot}..{max_bot}");
+        assert!(
+            max_bot - min_bot <= 0.5,
+            "logical bottom mismatch: {min_bot}..{max_bot}"
+        );
 
         (galley, atlas)
     }
@@ -956,7 +1031,10 @@ mod tests {
             max_ink_bot = max_ink_bot.max(ink_bot);
             checked += 1;
         }
-        assert!(checked >= 6, "expected to inspect regular and bold CJK glyphs, got {checked}");
+        assert!(
+            checked >= 6,
+            "expected to inspect regular and bold CJK glyphs, got {checked}"
+        );
         assert!(
             max_ink_bot - min_ink_bot <= 1.0,
             "CJK visible ink bottom drifted: {min_ink_bot}..{max_ink_bot}"

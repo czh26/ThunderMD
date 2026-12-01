@@ -38,7 +38,11 @@ pub fn tokenize(t: &str, sup_sub: bool, allow_autolink: bool) -> Vec<Segment<'_>
                     out.push(Segment::Plain(&t[start..i]));
                 }
                 let inner = &t[i + 1..j];
-                out.push(if c == b'^' { Segment::Sup(inner) } else { Segment::Sub(inner) });
+                out.push(if c == b'^' {
+                    Segment::Sup(inner)
+                } else {
+                    Segment::Sub(inner)
+                });
                 i = j + 1;
                 start = i;
                 continue;
@@ -116,7 +120,12 @@ pub fn url_at(t: &str, i: usize) -> Option<(usize, String)> {
         }
         end += 1;
     }
-    while end > prefix && matches!(b[end - 1], b'.' | b',' | b':' | b';' | b'!' | b'?' | b'"' | b'\'' | b'*' | b'_' | b'~') {
+    while end > prefix
+        && matches!(
+            b[end - 1],
+            b'.' | b',' | b':' | b';' | b'!' | b'?' | b'"' | b'\'' | b'*' | b'_' | b'~'
+        )
+    {
         end -= 1;
     }
     if end > prefix && b[end - 1] == b')' {
@@ -160,7 +169,11 @@ mod tests {
 
     #[test]
     fn tokenizes_highlight_sup_sub_emoji_and_autolinks() {
-        let segs = tokenize("看 ==重点==，H~2~O 与 E=mc^2^ :rocket: https://example.com/a).", true, true);
+        let segs = tokenize(
+            "看 ==重点==，H~2~O 与 E=mc^2^ :rocket: https://example.com/a).",
+            true,
+            true,
+        );
         assert!(segs.contains(&Segment::MarkToggle));
         assert!(segs.contains(&Segment::Sub("2")));
         assert!(segs.contains(&Segment::Sup("2")));

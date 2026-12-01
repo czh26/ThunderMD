@@ -2,11 +2,11 @@
 
 use crate::theme;
 use crate::winutil;
-use eframe::egui::{self, pos2, vec2, CursorIcon, Key, Rect, Sense};
+use eframe::egui::{self, CursorIcon, Key, Rect, Sense, pos2, vec2};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 
 #[derive(Clone, Debug)]
 pub struct FsEntry {
@@ -261,7 +261,10 @@ impl FilesState {
         };
 
         ui.horizontal(|ui| {
-            let root_name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string());
+            let root_name = root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| root.display().to_string());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("↻").on_hover_text("刷新").clicked() {
                     self.refresh_expanded();
@@ -281,9 +284,12 @@ impl FilesState {
         });
         ui.separator();
 
-        egui::ScrollArea::vertical().id_salt("sidebar_files_scroll").auto_shrink(false).show(ui, |ui| {
-            self.render_dir(ui, &root, 0, active_path, &mut action);
-        });
+        egui::ScrollArea::vertical()
+            .id_salt("sidebar_files_scroll")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                self.render_dir(ui, &root, 0, active_path, &mut action);
+            });
 
         self.delete_confirm_dialog(ctx, &mut action);
         self.error_dialog(ctx);
@@ -329,22 +335,24 @@ impl FilesState {
                     self.render_rename_row(ui, depth, action);
                 } else {
                     let mut toggle = false;
-                    let resp = ui.horizontal(|ui| {
-                        ui.add_space(depth as f32 * 14.0);
-                        let arrow = if expanded { "▾" } else { "▸" };
-                        let r = ui.add(
-                            egui::Label::new(format!("{arrow} 📁 {}", entry.name))
-                                .sense(Sense::click())
-                                .selectable(false),
-                        );
-                        if r.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                        if r.clicked() {
-                            toggle = true;
-                        }
-                        r
-                    }).inner;
+                    let resp = ui
+                        .horizontal(|ui| {
+                            ui.add_space(depth as f32 * 14.0);
+                            let arrow = if expanded { "▾" } else { "▸" };
+                            let r = ui.add(
+                                egui::Label::new(format!("{arrow} 📁 {}", entry.name))
+                                    .sense(Sense::click())
+                                    .selectable(false),
+                            );
+                            if r.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if r.clicked() {
+                                toggle = true;
+                            }
+                            r
+                        })
+                        .inner;
 
                     resp.context_menu(|ui| {
                         if ui.button("新建笔记").clicked() {
@@ -403,7 +411,10 @@ impl FilesState {
                         let row_r = row_resp.response.rect;
                         let bar_x = ui.max_rect().left() - 10.0;
                         ui.painter().rect_filled(
-                            Rect::from_min_size(pos2(bar_x, row_r.top() + 2.0), vec2(2.0, (row_r.height() - 4.0).max(8.0))),
+                            Rect::from_min_size(
+                                pos2(bar_x, row_r.top() + 2.0),
+                                vec2(2.0, (row_r.height() - 4.0).max(8.0)),
+                            ),
                             1.0,
                             sc.active_bar,
                         );
@@ -435,7 +446,9 @@ impl FilesState {
     }
 
     fn render_rename_row(&mut self, ui: &mut egui::Ui, depth: usize, action: &mut Option<FilesAction>) {
-        let Some((old_path, mut buf, mut need_focus)) = self.renaming.take() else { return };
+        let Some((old_path, mut buf, mut need_focus)) = self.renaming.take() else {
+            return;
+        };
         let mut commit = false;
         let mut cancel = false;
 
@@ -469,7 +482,10 @@ impl FilesState {
                         Ok(()) => {
                             self.mark_dirty(&old_path);
                             self.mark_dirty(&new_path);
-                            *action = Some(FilesAction::Renamed { old: old_path, new: new_path });
+                            *action = Some(FilesAction::Renamed {
+                                old: old_path,
+                                new: new_path,
+                            });
                         }
                         Err(e) => self.error = Some(e),
                     }
@@ -481,7 +497,9 @@ impl FilesState {
     }
 
     fn render_creating_row(&mut self, ui: &mut egui::Ui, depth: usize) {
-        let Some((parent, is_dir, mut buf, mut need_focus)) = self.creating.take() else { return };
+        let Some((parent, is_dir, mut buf, mut need_focus)) = self.creating.take() else {
+            return;
+        };
         let mut commit = false;
         let mut cancel = false;
 
@@ -514,7 +532,11 @@ impl FilesState {
                 let res = if is_dir {
                     std::fs::create_dir(&target)
                 } else {
-                    std::fs::OpenOptions::new().write(true).create_new(true).open(&target).map(|_| ())
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&target)
+                        .map(|_| ())
                 };
                 match res {
                     Ok(()) => self.mark_dirty(&target),
@@ -527,8 +549,13 @@ impl FilesState {
     }
 
     fn delete_confirm_dialog(&mut self, ctx: &egui::Context, action: &mut Option<FilesAction>) {
-        let Some((path, is_dir)) = self.confirm_delete.clone() else { return };
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let Some((path, is_dir)) = self.confirm_delete.clone() else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let kind = if is_dir { "文件夹" } else { "文件" };
         let mut choice = None;
 
@@ -597,7 +624,9 @@ pub fn is_markdown_file(path: &Path) -> bool {
 }
 
 pub fn paths_eq(a: &Path, b: &Path) -> bool {
-    winutil::clean_path(a).to_string_lossy().eq_ignore_ascii_case(&winutil::clean_path(b).to_string_lossy())
+    winutil::clean_path(a)
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&winutil::clean_path(b).to_string_lossy())
 }
 
 fn component_eq_ci(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
@@ -610,9 +639,9 @@ fn component_eq_ci(a: std::path::Component<'_>, b: std::path::Component<'_>) -> 
         (Component::RootDir, Component::RootDir)
         | (Component::CurDir, Component::CurDir)
         | (Component::ParentDir, Component::ParentDir) => true,
-        (Component::Normal(na), Component::Normal(nb)) => na
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&nb.to_string_lossy()),
+        (Component::Normal(na), Component::Normal(nb)) => {
+            na.to_string_lossy().eq_ignore_ascii_case(&nb.to_string_lossy())
+        }
         _ => false,
     }
 }
@@ -640,12 +669,18 @@ mod tests {
     fn natural_sorting_orders_numbers_and_cjk_correctly() {
         let mut names = ["10.md", "2.md", "1.md", "a20.md", "a3.md", "第10章.md", "第2章.md"];
         names.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(names, ["1.md", "2.md", "10.md", "a3.md", "a20.md", "第2章.md", "第10章.md"]);
+        assert_eq!(
+            names,
+            ["1.md", "2.md", "10.md", "a3.md", "a20.md", "第2章.md", "第10章.md"]
+        );
     }
 
     #[test]
     fn path_starts_with_ci_handles_case_boundaries_and_trailing_separators() {
-        assert!(path_starts_with_ci(Path::new(r"c:\Notes\Sub\a.md"), Path::new(r"C:\notes")));
+        assert!(path_starts_with_ci(
+            Path::new(r"c:\Notes\Sub\a.md"),
+            Path::new(r"C:\notes")
+        ));
         assert!(path_starts_with_ci(Path::new(r"C:\notes"), Path::new(r"c:\NOTES")));
         assert!(!path_starts_with_ci(Path::new(r"C:\ab\file.md"), Path::new(r"C:\a")));
         assert!(!path_starts_with_ci(Path::new(r"C:\ab"), Path::new(r"C:\a")));
@@ -653,7 +688,10 @@ mod tests {
         assert!(path_starts_with_ci(Path::new(r"C:\a\"), Path::new(r"C:\a")));
         assert!(path_starts_with_ci(Path::new(r"C:\a"), Path::new(r"C:\a\")));
         assert!(!path_starts_with_ci(Path::new(r"C:\ab\b.md"), Path::new(r"C:\a\")));
-        assert!(path_starts_with_ci(Path::new(r"c:/Notes/sub/a.md"), Path::new(r"C:\notes\SUB\")));
+        assert!(path_starts_with_ci(
+            Path::new(r"c:/Notes/sub/a.md"),
+            Path::new(r"C:\notes\SUB\")
+        ));
         assert!(!path_starts_with_ci(Path::new(r"D:\a\b.md"), Path::new(r"C:\a")));
         assert!(path_starts_with_ci(Path::new(r"C:\a\b.md"), Path::new(r"C:\")));
     }

@@ -63,11 +63,11 @@ pub(super) struct PendingOverwriteSave {
 
 impl MdApp {
     pub(super) fn read_decoded_with_state(path: &Path) -> Result<(DecodedText, DiskState), ReadDocError> {
-        let meta = std::fs::metadata(path)
-            .map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
+        let meta =
+            std::fs::metadata(path).map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
         let mut mtime = meta.modified().ok();
-        let bytes = std::fs::read(path)
-            .map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
+        let bytes =
+            std::fs::read(path).map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
         if bytes.len() as u64 != meta.len()
             && let Ok(m2) = std::fs::metadata(path)
         {
@@ -82,11 +82,11 @@ impl MdApp {
     }
 
     fn read_lossy_utf8_with_state(path: &Path) -> Result<(DecodedText, DiskState), ReadDocError> {
-        let meta = std::fs::metadata(path)
-            .map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
+        let meta =
+            std::fs::metadata(path).map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
         let mut mtime = meta.modified().ok();
-        let bytes = std::fs::read(path)
-            .map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
+        let bytes =
+            std::fs::read(path).map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
         if bytes.len() as u64 != meta.len()
             && let Ok(m2) = std::fs::metadata(path)
         {
@@ -223,7 +223,9 @@ impl MdApp {
     pub(super) fn find_open_tab(&self, clean: &Path) -> Option<usize> {
         let target = clean.to_string_lossy().to_ascii_lowercase();
         self.docs.iter().position(|d| {
-            d.path.as_ref().is_some_and(|p| p.to_string_lossy().to_ascii_lowercase() == target)
+            d.path
+                .as_ref()
+                .is_some_and(|p| p.to_string_lossy().to_ascii_lowercase() == target)
         })
     }
 
@@ -346,7 +348,9 @@ impl MdApp {
             .base_dir_hint
             .as_deref()
             .zip(path.parent())
-            .map(|(old_base, new_base)| crate::import::rewrite_relative_image_paths(&self.docs[idx].text, old_base, new_base));
+            .map(|(old_base, new_base)| {
+                crate::import::rewrite_relative_image_paths(&self.docs[idx].text, old_base, new_base)
+            });
         let new_base = path.parent().filter(|p| !p.as_os_str().is_empty());
         let migration = new_base.map(|dir| {
             let after_rebase = rebased.as_deref().unwrap_or(&self.docs[idx].text);
@@ -654,7 +658,13 @@ mod tests {
         let cases: &[(&str, &[u8], TextEncoding, bool, LineEnding)] = &[
             ("gbk.md", &gbk_crlf, TextEncoding::Gbk, false, LineEnding::CrLf),
             ("utf8_bom.md", &utf8_bom, TextEncoding::Utf8, true, LineEnding::CrLf),
-            ("utf8_lf.md", "# 标题\n正文\n".as_bytes(), TextEncoding::Utf8, false, LineEnding::Lf),
+            (
+                "utf8_lf.md",
+                "# 标题\n正文\n".as_bytes(),
+                TextEncoding::Utf8,
+                false,
+                LineEnding::Lf,
+            ),
             ("utf16_le.md", &utf16_le, TextEncoding::Utf16Le, true, LineEnding::CrLf),
             ("utf16_be.md", &utf16_be, TextEncoding::Utf16Be, true, LineEnding::Lf),
         ];

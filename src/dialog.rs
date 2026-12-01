@@ -2,11 +2,11 @@
 
 use crate::keymap::Shortcut;
 use crate::markdown::bold_family;
-use crate::theme::{self, ThemeId, TOP_BAR_H};
+use crate::theme::{self, TOP_BAR_H, ThemeId};
 use crate::window_frame::{self, WindowControlBtn};
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, AreaState, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Id,
-    LayerId, Margin, Order, Pos2, Rect, Response, Sense, Stroke, StrokeKind, UiBuilder, Vec2, WindowDrag,
+    self, Align, Align2, AreaState, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Id, LayerId, Margin,
+    Order, Pos2, Rect, Response, Sense, Stroke, StrokeKind, UiBuilder, Vec2, WindowDrag, pos2, vec2,
 };
 use std::ops::RangeInclusive;
 
@@ -94,7 +94,8 @@ pub fn paint_backdrop_and_sync_layers(ctx: &egui::Context, settings_open: bool, 
         0.0
     };
     let mut scrim_rect = Rect::from_min_max(pos2(screen.left(), screen.top() + top_clear), screen.max);
-    if settings_open && shortcuts_open
+    if settings_open
+        && shortcuts_open
         && let Some(st) = AreaState::load(ctx, settings_dialog_id())
     {
         scrim_rect = scrim_rect.union(st.rect());
@@ -201,7 +202,9 @@ pub fn handle_dialogs_escape(
 pub fn dialog_layout_bounds(ctx: &egui::Context, desired_w: f32, max_desired_h: f32) -> (f32, f32, Rect) {
     let screen = ctx.content_rect();
     let w = desired_w.min((screen.width() - 24.0).max(280.0));
-    let cap_h = (screen.height() * 0.82).floor().min((screen.height() - 16.0).max(160.0));
+    let cap_h = (screen.height() * 0.82)
+        .floor()
+        .min((screen.height() - 16.0).max(160.0));
     let h = max_desired_h.min(cap_h).max(180.0_f32.min(screen.height() - 12.0));
     (w, h, screen)
 }
@@ -309,7 +312,11 @@ pub fn dialog_shell(
         if let Some(hi) = spec.dialog.top_highlight {
             let rad = DIALOG_CORNER_RADIUS as f32;
             let painter = ctx.layer_painter(LayerId::new(Order::Middle, dialog_id));
-            painter.hline((r.left() + rad)..=(r.right() - rad), r.top() + 1.0, Stroke::new(1.0, hi));
+            painter.hline(
+                (r.left() + rad)..=(r.right() - rad),
+                r.top() + 1.0,
+                Stroke::new(1.0, hi),
+            );
         }
     }
 
@@ -391,7 +398,8 @@ pub fn dialog_header(ui: &mut egui::Ui, dialog_id: Id, title: &str, subtitle: &s
     });
     let total_th = title_galley.size().y + 2.0 + sub_galley.size().y;
     let top_y = theme::snap_px(rect.center().y - total_th * 0.5, ppp);
-    ui.painter().galley(pos2(text_left, top_y), title_galley.clone(), spec.strong_fg);
+    ui.painter()
+        .galley(pos2(text_left, top_y), title_galley.clone(), spec.strong_fg);
     ui.painter().galley(
         pos2(text_left, top_y + title_galley.size().y + 2.0),
         sub_galley,
@@ -481,10 +489,20 @@ pub fn primary_color_button(ui: &mut egui::Ui, label: &str, fill: Color32, fg: C
     };
     ui.painter().rect_filled(rect, 6.0, bg);
     if let Some(hi) = spec.dialog.glass_highlight {
-        ui.painter().hline((rect.left() + 6.0)..=(rect.right() - 6.0), rect.top() + 0.6, Stroke::new(1.0, hi));
+        ui.painter().hline(
+            (rect.left() + 6.0)..=(rect.right() - 6.0),
+            rect.top() + 0.6,
+            Stroke::new(1.0, hi),
+        );
     }
-    ui.painter()
-        .galley(pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5), galley, fg);
+    ui.painter().galley(
+        pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
     resp
 }
 
@@ -524,9 +542,16 @@ pub fn secondary_button_enabled(ui: &mut egui::Ui, label: &str, enabled: bool) -
     ui.painter()
         .rect_stroke(rect, 6.0, Stroke::new(1.0, stroke_col), StrokeKind::Inside);
     ui.painter().galley(
-        pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5),
+        pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
         galley,
-        if enabled && resp.hovered() { spec.strong_fg } else { base_fg },
+        if enabled && resp.hovered() {
+            spec.strong_fg
+        } else {
+            base_fg
+        },
     );
     resp
 }
@@ -544,8 +569,16 @@ pub fn segmented_secondary_pair(ui: &mut egui::Ui, left_label: &str, right_label
 
     let l_rect = Rect::from_min_size(full.min, vec2(lw, h));
     let r_rect = Rect::from_min_size(pos2(l_rect.right(), full.top()), vec2(rw, h));
-    let l_resp = ui.interact(l_rect, ui.make_persistent_id(("seg_pair_l", left_label)), Sense::click());
-    let r_resp = ui.interact(r_rect, ui.make_persistent_id(("seg_pair_r", right_label)), Sense::click());
+    let l_resp = ui.interact(
+        l_rect,
+        ui.make_persistent_id(("seg_pair_l", left_label)),
+        Sense::click(),
+    );
+    let r_resp = ui.interact(
+        r_rect,
+        ui.make_persistent_id(("seg_pair_r", right_label)),
+        Sense::click(),
+    );
     if l_resp.hovered() || r_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -562,16 +595,42 @@ pub fn segmented_secondary_pair(ui: &mut egui::Ui, left_label: &str, right_label
             ui.painter().rect_filled(r, cr, bg);
         }
         let fg = if resp.hovered() { spec.strong_fg } else { spec.text_fg };
-        ui.painter()
-            .galley(pos2(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5), g, fg);
+        ui.painter().galley(
+            pos2(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5),
+            g,
+            fg,
+        );
     };
 
-    paint_half(l_rect, &l_resp, CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, lg);
-    paint_half(r_rect, &r_resp, CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, rg);
+    paint_half(
+        l_rect,
+        &l_resp,
+        CornerRadius {
+            nw: 6,
+            sw: 6,
+            ne: 0,
+            se: 0,
+        },
+        lg,
+    );
+    paint_half(
+        r_rect,
+        &r_resp,
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: 6,
+            se: 6,
+        },
+        rg,
+    );
     ui.painter()
         .rect_stroke(full, 6.0, Stroke::new(1.0, spec.border), StrokeKind::Inside);
-    ui.painter()
-        .vline(l_rect.right(), (full.top() + 5.0)..=(full.bottom() - 5.0), Stroke::new(1.0, spec.border));
+    ui.painter().vline(
+        l_rect.right(),
+        (full.top() + 5.0)..=(full.bottom() - 5.0),
+        Stroke::new(1.0, spec.border),
+    );
 
     (l_resp, r_resp)
 }
@@ -614,14 +673,28 @@ pub fn danger_button(ui: &mut egui::Ui, label: &str, armed: bool) -> Response {
         ui.painter().rect_filled(rect, 6.0, bg);
     }
     if armed {
-        ui.painter()
-            .rect_stroke(rect, 6.0, Stroke::new(1.0, err.gamma_multiply(0.75)), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0, err.gamma_multiply(0.75)),
+            StrokeKind::Inside,
+        );
     } else if resp.hovered() {
-        ui.painter()
-            .rect_stroke(rect, 6.0, Stroke::new(1.0, err.gamma_multiply(0.35)), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0, err.gamma_multiply(0.35)),
+            StrokeKind::Inside,
+        );
     }
-    ui.painter()
-        .galley(pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5), galley, err);
+    ui.painter().galley(
+        pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        err,
+    );
     resp
 }
 
@@ -647,11 +720,14 @@ pub fn reset_icon_button(ui: &mut egui::Ui, id_salt: impl std::hash::Hash, tip: 
         let a = start_a + (end_a - start_a) * (i as f32 / steps as f32);
         pts.push(pos2(c.x + r * a.cos(), c.y + r * a.sin()));
     }
-    ui.painter().add(egui::epaint::PathShape::line(pts, Stroke::new(1.45, col)));
+    ui.painter()
+        .add(egui::epaint::PathShape::line(pts, Stroke::new(1.45, col)));
     // 顶部向左箭头尖
     let head = pos2(c.x - 1.5, c.y - r);
-    ui.painter().line_segment([head, pos2(head.x + 3.2, head.y - 2.6)], Stroke::new(1.45, col));
-    ui.painter().line_segment([head, pos2(head.x + 3.0, head.y + 2.6)], Stroke::new(1.45, col));
+    ui.painter()
+        .line_segment([head, pos2(head.x + 3.2, head.y - 2.6)], Stroke::new(1.45, col));
+    ui.painter()
+        .line_segment([head, pos2(head.x + 3.0, head.y + 2.6)], Stroke::new(1.45, col));
 
     resp.on_hover_text(tip)
 }
@@ -661,11 +737,22 @@ pub fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), FontId::proportional(11.0), color));
     let sz = galley.size() + vec2(12.0, 4.0);
     let (rect, _) = ui.allocate_exact_size(sz, Sense::hover());
-    ui.painter().rect_filled(rect, (sz.y * 0.5).round(), color.gamma_multiply(0.14));
     ui.painter()
-        .rect_stroke(rect, (sz.y * 0.5).round(), Stroke::new(1.0, color.gamma_multiply(0.45)), StrokeKind::Inside);
-    ui.painter()
-        .galley(pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5), galley, color);
+        .rect_filled(rect, (sz.y * 0.5).round(), color.gamma_multiply(0.14));
+    ui.painter().rect_stroke(
+        rect,
+        (sz.y * 0.5).round(),
+        Stroke::new(1.0, color.gamma_multiply(0.45)),
+        StrokeKind::Inside,
+    );
+    ui.painter().galley(
+        pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
 }
 
 // ============================================================================
@@ -700,7 +787,11 @@ pub fn section_card(
         });
     if let Some(hi) = spec.dialog.glass_highlight {
         let r = resp.response.rect;
-        ui.painter().hline((r.left() + 8.0)..=(r.right() - 8.0), r.top() + 0.6, Stroke::new(1.0, hi));
+        ui.painter().hline(
+            (r.left() + 8.0)..=(r.right() - 8.0),
+            r.top() + 0.6,
+            Stroke::new(1.0, hi),
+        );
     }
 }
 
@@ -711,7 +802,8 @@ pub fn card_divider(ui: &mut egui::Ui) {
     let y = ui.cursor().top();
     let x0 = ui.cursor().left();
     let x1 = x0 + ui.available_width();
-    ui.painter().hline(x0..=x1, y, Stroke::new(1.0, spec.dialog.card_border));
+    ui.painter()
+        .hline(x0..=x1, y, Stroke::new(1.0, spec.dialog.card_border));
     ui.add_space(5.0);
 }
 
@@ -807,7 +899,8 @@ fn paint_toggle_at(
     } else {
         lerp_color(spec.muted_fg, spec.dialog.on_accent, t)
     };
-    ui.painter().circle_filled(pos2(knob_x, rect.center().y), knob_r, knob_col);
+    ui.painter()
+        .circle_filled(pos2(knob_x, rect.center().y), knob_r, knob_col);
 }
 
 /// 开关设置行（整行点击可切换，支持 `indent_level` 缩进、右侧可选额外标签/胶囊及禁用态）。
@@ -869,7 +962,15 @@ pub fn setting_toggle_row(
     extra_badge(&mut left_ui);
 
     // 仅由 paint_toggle_at 绘制视觉状态，保留独立 toggle() 供后续弹窗直接复用
-    paint_toggle_at(ui, id.with("anim"), toggle_rect, *value, enabled, interact.hovered(), spec);
+    paint_toggle_at(
+        ui,
+        id.with("anim"),
+        toggle_rect,
+        *value,
+        enabled,
+        interact.hovered(),
+        spec,
+    );
 
     if let Some(tip) = hover_tip {
         let _ = interact.on_hover_text(tip);
@@ -932,7 +1033,10 @@ pub fn value_slider(
     let full_rail = Rect::from_min_max(pos2(rail_left, cy - rail_h * 0.5), pos2(rail_right, cy + rail_h * 0.5));
     ui.painter().rect_filled(full_rail, rail_h * 0.5, spec.border);
 
-    let filled_rail = Rect::from_min_max(full_rail.min, pos2(knob_x.max(rail_left + rail_h * 0.5), full_rail.max.y));
+    let filled_rail = Rect::from_min_max(
+        full_rail.min,
+        pos2(knob_x.max(rail_left + rail_h * 0.5), full_rail.max.y),
+    );
     ui.painter().rect_filled(filled_rail, rail_h * 0.5, spec.accent);
 
     let knob_r = if resp.dragged() {
@@ -955,9 +1059,14 @@ pub fn value_slider(
             spec.strong_fg,
         )
     });
-    ui.painter().rect_filled(val_rect.shrink2(vec2(0.0, 2.0)), 5.0, spec.input_bg);
     ui.painter()
-        .rect_stroke(val_rect.shrink2(vec2(0.0, 2.0)), 5.0, Stroke::new(1.0, spec.border), StrokeKind::Inside);
+        .rect_filled(val_rect.shrink2(vec2(0.0, 2.0)), 5.0, spec.input_bg);
+    ui.painter().rect_stroke(
+        val_rect.shrink2(vec2(0.0, 2.0)),
+        5.0,
+        Stroke::new(1.0, spec.border),
+        StrokeKind::Inside,
+    );
     ui.painter().galley(
         pos2(
             val_rect.right() - 8.0 - val_galley.size().x,
@@ -987,20 +1096,31 @@ pub fn search_input(ui: &mut egui::Ui, id_salt: &str, text: &mut String, width: 
         spec.border
     };
     ui.painter().rect_filled(rect, 6.0, spec.input_bg);
-    ui.painter()
-        .rect_stroke(rect, 6.0, Stroke::new(if has_focus { 1.3 } else { 1.0 }, border_col), StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        rect,
+        6.0,
+        Stroke::new(if has_focus { 1.3 } else { 1.0 }, border_col),
+        StrokeKind::Inside,
+    );
 
     // 左侧放大镜图标
     let icon_center = pos2(rect.left() + 14.0, rect.center().y - 1.0);
     let icon_col = if has_focus { spec.accent } else { spec.muted_fg };
-    ui.painter().circle_stroke(icon_center, 4.3, Stroke::new(1.35, icon_col));
+    ui.painter()
+        .circle_stroke(icon_center, 4.3, Stroke::new(1.35, icon_col));
     ui.painter().line_segment(
-        [pos2(icon_center.x + 3.0, icon_center.y + 3.0), pos2(icon_center.x + 6.0, icon_center.y + 6.0)],
+        [
+            pos2(icon_center.x + 3.0, icon_center.y + 3.0),
+            pos2(icon_center.x + 6.0, icon_center.y + 6.0),
+        ],
         Stroke::new(1.5, icon_col),
     );
 
     let right_pad = if text.is_empty() { 8.0 } else { 26.0 };
-    let edit_rect = Rect::from_min_max(pos2(rect.left() + 26.0, rect.top() + 3.0), pos2(rect.right() - right_pad, rect.bottom() - 3.0));
+    let edit_rect = Rect::from_min_max(
+        pos2(rect.left() + 26.0, rect.top() + 3.0),
+        pos2(rect.right() - right_pad, rect.bottom() - 3.0),
+    );
     let mut edit_ui = ui.new_child(
         UiBuilder::new()
             .max_rect(edit_rect)
@@ -1026,7 +1146,11 @@ pub fn search_input(ui: &mut egui::Ui, id_salt: &str, text: &mut String, width: 
             clear_rect.center(),
             3.3,
             1.4,
-            if clear_resp.hovered() { spec.strong_fg } else { spec.muted_fg },
+            if clear_resp.hovered() {
+                spec.strong_fg
+            } else {
+                spec.muted_fg
+            },
         );
         if clear_resp.on_hover_text("清除搜索").clicked() {
             text.clear();
@@ -1107,10 +1231,17 @@ pub fn segmented_control<T: Copy + PartialEq>(
         }
 
         let fg = if active { spec.strong_fg } else { spec.muted_fg };
-        let font = if active { FontId::new(12.0, bold_family()) } else { FontId::proportional(12.0) };
+        let font = if active {
+            FontId::new(12.0, bold_family())
+        } else {
+            FontId::proportional(12.0)
+        };
         let galley = ui.fonts_mut(|f| f.layout_no_wrap((*label).to_string(), font, fg));
         ui.painter().galley(
-            pos2(seg_r.center().x - galley.size().x * 0.5, seg_r.center().y - galley.size().y * 0.5),
+            pos2(
+                seg_r.center().x - galley.size().x * 0.5,
+                seg_r.center().y - galley.size().y * 0.5,
+            ),
             galley,
             fg,
         );
@@ -1156,7 +1287,10 @@ pub fn theme_swatch(ui: &mut egui::Ui, id: ThemeId, selected: bool, card_w: f32)
     ui.painter().rect_stroke(rect, 8.0, outer_stroke, StrokeKind::Inside);
 
     // 迷你界面示意框
-    let preview_r = Rect::from_min_max(pos2(rect.left() + 6.0, rect.top() + 6.0), pos2(rect.right() - 6.0, rect.top() + 50.0));
+    let preview_r = Rect::from_min_max(
+        pos2(rect.left() + 6.0, rect.top() + 6.0),
+        pos2(rect.right() - 6.0, rect.top() + 50.0),
+    );
     let top_h = 10.0;
     let sb_w = (preview_r.width() * 0.28).round();
 
@@ -1167,26 +1301,49 @@ pub fn theme_swatch(ui: &mut egui::Ui, id: ThemeId, selected: bool, card_w: f32)
     if let Some(left_top) = target.top_bar_left_bg {
         ui.painter().rect_filled(
             Rect::from_min_size(top_r.min, vec2(sb_w, top_h)),
-            CornerRadius { nw: 4, ne: 0, sw: 0, se: 0 },
+            CornerRadius {
+                nw: 4,
+                ne: 0,
+                sw: 0,
+                se: 0,
+            },
             left_top,
         );
         ui.painter().rect_filled(
             Rect::from_min_max(pos2(top_r.left() + sb_w, top_r.top()), top_r.max),
-            CornerRadius { nw: 0, ne: 4, sw: 0, se: 0 },
+            CornerRadius {
+                nw: 0,
+                ne: 4,
+                sw: 0,
+                se: 0,
+            },
             target.top_bar_bg,
         );
     } else {
         ui.painter().rect_filled(
             top_r,
-            CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 },
+            CornerRadius {
+                nw: 4,
+                ne: 4,
+                sw: 0,
+                se: 0,
+            },
             target.top_bar_bg,
         );
     }
     // 侧栏
-    let sb_r = Rect::from_min_max(pos2(preview_r.left(), top_r.bottom()), pos2(preview_r.left() + sb_w, preview_r.bottom()));
+    let sb_r = Rect::from_min_max(
+        pos2(preview_r.left(), top_r.bottom()),
+        pos2(preview_r.left() + sb_w, preview_r.bottom()),
+    );
     ui.painter().rect_filled(
         sb_r,
-        CornerRadius { nw: 0, ne: 0, sw: 4, se: 0 },
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 4,
+            se: 0,
+        },
         target.sidebar.bg,
     );
     // 顶栏强调点与正文模拟横线
@@ -1234,15 +1391,34 @@ pub fn theme_swatch(ui: &mut egui::Ui, id: ThemeId, selected: bool, card_w: f32)
         let badge_c = pos2(preview_r.right() - 7.0, preview_r.top() + 7.0);
         ui.painter().circle_filled(badge_c, 6.5, cur.accent);
         let ck = Stroke::new(1.6, cur.dialog.on_accent);
-        ui.painter().line_segment([pos2(badge_c.x - 3.0, badge_c.y + 0.2), pos2(badge_c.x - 0.6, badge_c.y + 2.5)], ck);
-        ui.painter().line_segment([pos2(badge_c.x - 0.6, badge_c.y + 2.5), pos2(badge_c.x + 3.2, badge_c.y - 2.3)], ck);
+        ui.painter().line_segment(
+            [
+                pos2(badge_c.x - 3.0, badge_c.y + 0.2),
+                pos2(badge_c.x - 0.6, badge_c.y + 2.5),
+            ],
+            ck,
+        );
+        ui.painter().line_segment(
+            [
+                pos2(badge_c.x - 0.6, badge_c.y + 2.5),
+                pos2(badge_c.x + 3.2, badge_c.y - 2.3),
+            ],
+            ck,
+        );
     }
 
     // 底部 `short_label` + `mode_tag`
     let name_galley = ui.fonts_mut(|f| {
         f.layout_no_wrap(
             id.short_label().to_string(),
-            FontId::new(10.5, if selected { bold_family() } else { FontFamily::Proportional }),
+            FontId::new(
+                10.5,
+                if selected {
+                    bold_family()
+                } else {
+                    FontFamily::Proportional
+                },
+            ),
             if selected { cur.strong_fg } else { cur.text_fg },
         )
     });
@@ -1275,7 +1451,10 @@ pub fn keycap(ui: &mut egui::Ui, text: &str, opacity: f32, mini: bool) {
 
     let fg = spec.text_fg.gamma_multiply(op);
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), FontId::new(font_sz, FontFamily::Monospace), fg));
-    let sz = vec2((galley.size().x + pad.x * 2.0).max(if mini { 18.0 } else { 22.0 }), galley.size().y + pad.y * 2.0);
+    let sz = vec2(
+        (galley.size().x + pad.x * 2.0).max(if mini { 18.0 } else { 22.0 }),
+        galley.size().y + pad.y * 2.0,
+    );
     let (rect, _) = ui.allocate_exact_size(sz, Sense::hover());
 
     ui.painter()
@@ -1301,7 +1480,10 @@ pub fn keycap(ui: &mut egui::Ui, text: &str, opacity: f32, mini: bool) {
     }
 
     ui.painter().galley(
-        pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5 - 0.4),
+        pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5 - 0.4,
+        ),
         galley,
         fg,
     );
@@ -1316,7 +1498,11 @@ pub fn shortcut_keys(ui: &mut egui::Ui, sc: Shortcut, opacity: f32, mini: bool) 
         ui.spacing_mut().item_spacing.x = if mini { 3.0 } else { 4.0 };
         for (i, part) in parts[..len].iter().enumerate() {
             if i > 0 {
-                ui.label(egui::RichText::new("+").size(if mini { 10.5 } else { 11.5 }).color(plus_col));
+                ui.label(
+                    egui::RichText::new("+")
+                        .size(if mini { 10.5 } else { 11.5 })
+                        .color(plus_col),
+                );
             }
             keycap(ui, part, opacity, mini);
         }
@@ -1342,9 +1528,15 @@ pub fn paint_dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f3
         }
     };
     draw_dashed(pos2(rect.left() + r, rect.top()), pos2(rect.right() - r, rect.top()));
-    draw_dashed(pos2(rect.left() + r, rect.bottom()), pos2(rect.right() - r, rect.bottom()));
+    draw_dashed(
+        pos2(rect.left() + r, rect.bottom()),
+        pos2(rect.right() - r, rect.bottom()),
+    );
     draw_dashed(pos2(rect.left(), rect.top() + r), pos2(rect.left(), rect.bottom() - r));
-    draw_dashed(pos2(rect.right(), rect.top() + r), pos2(rect.right(), rect.bottom() - r));
+    draw_dashed(
+        pos2(rect.right(), rect.top() + r),
+        pos2(rect.right(), rect.bottom() - r),
+    );
 }
 
 /// 快捷键列点击录制控件：
@@ -1420,11 +1612,8 @@ pub fn shortcut_recorder(
         paint_dashed_rounded_rect(ui.painter(), rect.shrink(0.5), 5.0, Stroke::new(1.0, stroke_col));
         let txt_col = if hovered { spec.text_fg } else { spec.disabled_fg };
         let g = ui.fonts_mut(|f| f.layout_no_wrap("未绑定".to_string(), FontId::proportional(12.0), txt_col));
-        ui.painter().galley(
-            pos2(rect.left() + 10.0, rect.center().y - g.size().y * 0.5),
-            g,
-            txt_col,
-        );
+        ui.painter()
+            .galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y * 0.5), g, txt_col);
     }
 
     let _ = id_salt;
@@ -1508,9 +1697,18 @@ mod tests {
 
             let screen = ctx.content_rect();
             let r = rect.expect("settings dialog shell should return rect");
-            assert!(r.height() <= screen.height() * 0.82 + 2.0, "zoom={zoom} r={r:?} screen={screen:?}");
-            assert!(r.width() <= screen.width() + 1.0, "zoom={zoom} r={r:?} screen={screen:?}");
-            assert!(r.bottom() <= screen.bottom() + 1.0, "zoom={zoom} r={r:?} screen={screen:?}");
+            assert!(
+                r.height() <= screen.height() * 0.82 + 2.0,
+                "zoom={zoom} r={r:?} screen={screen:?}"
+            );
+            assert!(
+                r.width() <= screen.width() + 1.0,
+                "zoom={zoom} r={r:?} screen={screen:?}"
+            );
+            assert!(
+                r.bottom() <= screen.bottom() + 1.0,
+                "zoom={zoom} r={r:?} screen={screen:?}"
+            );
             assert!(
                 last_delay > std::time::Duration::from_secs(1),
                 "zoom={zoom} idle settings shell should not repaint continuously: {last_delay:?}"

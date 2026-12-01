@@ -67,7 +67,11 @@ pub fn import_html_bytes(bytes: &[u8], source_path: Option<&Path>) -> ImportedDo
 
     let markdown = convert::sanitized_html_to_markdown(&content_html);
     let base_dir = source_path.and_then(|p| p.parent().map(winutil::clean_path));
-    ImportedDoc { title, markdown, base_dir }
+    ImportedDoc {
+        title,
+        markdown,
+        base_dir,
+    }
 }
 
 fn find_title_text(node: &Node<'_>) -> Option<String> {
@@ -104,10 +108,7 @@ fn collect_plain_text(node: &Node<'_>, out: &mut String) {
 }
 
 fn should_skip_extraction(tag: &str) -> bool {
-    convert::is_dangerous_tag(tag)
-        || IMPORT_BOILERPLATE_TAGS
-            .iter()
-            .any(|s| s.eq_ignore_ascii_case(tag))
+    convert::is_dangerous_tag(tag) || IMPORT_BOILERPLATE_TAGS.iter().any(|s| s.eq_ignore_ascii_case(tag))
 }
 
 fn serialize_preferred_tag(node: &Node<'_>, target: &str, out: &mut String) -> bool {
@@ -277,8 +278,21 @@ mod tests {
         assert!(doc.markdown.contains("数据链接"));
         assert!(doc.markdown.contains("样式正文"));
         let lower = doc.markdown.to_ascii_lowercase();
-        for forbidden in ["iframe", "svg", "onerror", "javascript", "data:text/html", "expression", "alert", "meta"] {
-            assert!(!lower.contains(forbidden), "导入结果不应包含 `{forbidden}`:\n{}", doc.markdown);
+        for forbidden in [
+            "iframe",
+            "svg",
+            "onerror",
+            "javascript",
+            "data:text/html",
+            "expression",
+            "alert",
+            "meta",
+        ] {
+            assert!(
+                !lower.contains(forbidden),
+                "导入结果不应包含 `{forbidden}`:\n{}",
+                doc.markdown
+            );
         }
     }
 }

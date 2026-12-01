@@ -2,14 +2,14 @@
 
 use crate::editor::{self, TextPatch};
 use crate::highlight;
-use crate::markdown::{self, bold_family, Doc, ParseOptions, Theme};
+use crate::markdown::{self, Doc, ParseOptions, Theme, bold_family};
 use crate::preview::{self, PreviewOptions};
 use crate::theme::{self, ThemeId};
 use eframe::egui::{
-    self, pos2, vec2, Align, CursorIcon, FontFamily, FontId, Margin, Rect, RichText, Sense, Shape, Stroke,
-    StrokeKind, UiBuilder,
+    self, Align, CursorIcon, FontFamily, FontId, Margin, Rect, RichText, Sense, Shape, Stroke, StrokeKind, UiBuilder,
+    pos2, vec2,
 };
-use image::{codecs::png::PngEncoder, ImageEncoder, Rgba, RgbaImage};
+use image::{ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -32,7 +32,8 @@ static DEMO_IMAGES: OnceLock<DemoImages> = OnceLock::new();
 
 fn encode_png(img: &RgbaImage) -> Vec<u8> {
     let mut buf = Vec::new();
-    let _ = PngEncoder::new(&mut buf).write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8);
+    let _ =
+        PngEncoder::new(&mut buf).write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8);
     buf
 }
 
@@ -226,10 +227,48 @@ const SYNONYM_GROUPS: &[&[&str]] = &[
     &["下划线", "underline", "ins"],
     &["标题", "heading", "title", "h1", "h2", "h3", "h4", "h5", "h6"],
     &["换行", "硬换行", "软换行", "回车", "linebreak", "line break", "br"],
-    &["列表", "无序", "有序", "待办", "任务", "list", "bullet", "todo", "checklist"],
-    &["引用", "提示块", "警告框", "callout", "admonition", "alert", "blockquote", "quote"],
-    &["代码", "代码块", "围栏", "反引号", "code", "codeblock", "fence", "backtick"],
-    &["链接", "超链接", "网址", "锚点", "link", "url", "href", "anchor", "mailto"],
+    &[
+        "列表",
+        "无序",
+        "有序",
+        "待办",
+        "任务",
+        "list",
+        "bullet",
+        "todo",
+        "checklist",
+    ],
+    &[
+        "引用",
+        "提示块",
+        "警告框",
+        "callout",
+        "admonition",
+        "alert",
+        "blockquote",
+        "quote",
+    ],
+    &[
+        "代码",
+        "代码块",
+        "围栏",
+        "反引号",
+        "code",
+        "codeblock",
+        "fence",
+        "backtick",
+    ],
+    &[
+        "链接",
+        "超链接",
+        "网址",
+        "锚点",
+        "link",
+        "url",
+        "href",
+        "anchor",
+        "mailto",
+    ],
     &["图片", "图像", "插图", "image", "img", "picture"],
     &["表格", "table", "grid"],
     &["脚注", "目录", "大纲", "footnote", "toc", "outline"],
@@ -237,7 +276,9 @@ const SYNONYM_GROUPS: &[&[&str]] = &[
     &["表情", "emoji", "短码", "shortcode"],
     &["元数据", "frontmatter", "front matter", "yaml", "toml"],
     &["折叠", "详情", "展开", "手风琴", "details", "summary", "collapse"],
-    &["颜色", "字体", "居中", "对齐", "样式", "color", "font", "center", "align", "span", "style"],
+    &[
+        "颜色", "字体", "居中", "对齐", "样式", "color", "font", "center", "align", "span", "style",
+    ],
     &["按键", "快捷键", "键盘", "kbd", "keyboard"],
     &["视频", "音频", "媒体", "video", "audio", "media", "poster"],
     &["转义", "实体", "反斜杠", "字面", "escape", "backslash", "entity"],
@@ -368,18 +409,17 @@ impl ManualData {
         let mut fence_len: Option<usize> = None;
         let mut seen_code = false;
 
-        let flush_entry = |cur: &mut Option<DraftEntry>,
-                           categories: &mut Vec<ManualCategory>,
-                           entries: &mut Vec<ManualEntry>| {
-            if let Some(d) = cur.take() {
-                let idx = entries.len();
-                let cat_idx = d.category_idx;
-                entries.push(d.finish(idx));
-                if let Some(cat) = categories.get_mut(cat_idx) {
-                    cat.entry_indices.push(idx);
+        let flush_entry =
+            |cur: &mut Option<DraftEntry>, categories: &mut Vec<ManualCategory>, entries: &mut Vec<ManualEntry>| {
+                if let Some(d) = cur.take() {
+                    let idx = entries.len();
+                    let cat_idx = d.category_idx;
+                    entries.push(d.finish(idx));
+                    if let Some(cat) = categories.get_mut(cat_idx) {
+                        cat.entry_indices.push(idx);
+                    }
                 }
-            }
-        };
+            };
 
         for line in norm.split('\n') {
             if let Some(flen) = fence_len {
@@ -412,7 +452,10 @@ impl ManualData {
                 flush_entry(&mut current, &mut categories, &mut entries);
                 let name = cat_name.trim().to_string();
                 if !name.is_empty() {
-                    categories.push(ManualCategory { name, entry_indices: Vec::new() });
+                    categories.push(ManualCategory {
+                        name,
+                        entry_indices: Vec::new(),
+                    });
                 }
                 seen_code = false;
                 continue;
@@ -421,7 +464,10 @@ impl ManualData {
             if let Some(title) = line.strip_prefix("## ") {
                 flush_entry(&mut current, &mut categories, &mut entries);
                 if categories.is_empty() {
-                    categories.push(ManualCategory { name: "通用".into(), entry_indices: Vec::new() });
+                    categories.push(ManualCategory {
+                        name: "通用".into(),
+                        entry_indices: Vec::new(),
+                    });
                 }
                 let cat_idx = categories.len() - 1;
                 let cat_name = categories[cat_idx].name.clone();
@@ -519,7 +565,9 @@ impl ManualData {
         if q.is_empty() {
             return true;
         }
-        let Some(entry) = self.entries.get(entry_idx) else { return false };
+        let Some(entry) = self.entries.get(entry_idx) else {
+            return false;
+        };
         let lower = q.to_lowercase();
         lower.split_whitespace().all(|term| entry.search_blob.contains(term))
     }
@@ -649,7 +697,10 @@ impl ManualState {
             return;
         }
         let parsed = ManualData::parse(RAW_MANUAL).unwrap_or_else(|e| ManualData {
-            categories: vec![ManualCategory { name: "解析错误".into(), entry_indices: vec![0] }],
+            categories: vec![ManualCategory {
+                name: "解析错误".into(),
+                entry_indices: vec![0],
+            }],
             entries: vec![ManualEntry {
                 id: "parse-error".into(),
                 title: "manual.md 解析失败".into(),
@@ -723,7 +774,9 @@ impl ManualState {
         }
 
         // 筛选匹配条目
-        let matching: Vec<bool> = (0..data.entries.len()).map(|i| data.matches_query(i, &self.query)).collect();
+        let matching: Vec<bool> = (0..data.entries.len())
+            .map(|i| data.matches_query(i, &self.query))
+            .collect();
         let match_count = matching.iter().filter(|&&m| m).count();
 
         // 1. 顶部搜索栏
@@ -768,11 +821,8 @@ impl ManualState {
                     });
                 });
             });
-        ui.painter().hline(
-            ui.max_rect().x_range(),
-            ui.cursor().top(),
-            Stroke::new(1.0, border_col),
-        );
+        ui.painter()
+            .hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0, border_col));
 
         let avail = ui.available_rect_before_wrap();
         let left_w = 205.0f32.min((avail.width() * 0.28).max(150.0));
@@ -788,64 +838,73 @@ impl ManualState {
                     .show(ui, |ui| {
                         *ui.visuals_mut() = theme::sidebar_visuals(ui.ctx()).clone();
                         ui.set_min_height((avail.height() - 24.0).max(0.0));
-                        egui::ScrollArea::vertical().id_salt("manual_toc_scroll").auto_shrink(false).show(ui, |ui| {
-                            ui.label(RichText::new("语法分类").size(12.5).color(ui.visuals().weak_text_color()));
-                            ui.add_space(6.0);
-                            for (cat_idx, cat) in data.categories.iter().enumerate() {
-                                let count = cat.entry_indices.iter().filter(|&&i| matching[i]).count();
-                                if !self.query.trim().is_empty() && count == 0 {
-                                    continue;
-                                }
-                                let active = cat_idx == self.active_category;
-                                let (rect, btn) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 26.0),
-                                    Sense::click(),
+                        egui::ScrollArea::vertical()
+                            .id_salt("manual_toc_scroll")
+                            .auto_shrink(false)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("语法分类")
+                                        .size(12.5)
+                                        .color(ui.visuals().weak_text_color()),
                                 );
-                                if btn.hovered() {
-                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                }
-                                if active {
-                                    ui.painter().rect_filled(rect, 4.0, mp.toc_active_bg);
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        4.0,
-                                        Stroke::new(1.0, mp.toc_active_stroke),
-                                        StrokeKind::Inside,
+                                ui.add_space(6.0);
+                                for (cat_idx, cat) in data.categories.iter().enumerate() {
+                                    let count = cat.entry_indices.iter().filter(|&&i| matching[i]).count();
+                                    if !self.query.trim().is_empty() && count == 0 {
+                                        continue;
+                                    }
+                                    let active = cat_idx == self.active_category;
+                                    let (rect, btn) =
+                                        ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+                                    if btn.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if active {
+                                        ui.painter().rect_filled(rect, 4.0, mp.toc_active_bg);
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            4.0,
+                                            Stroke::new(1.0, mp.toc_active_stroke),
+                                            StrokeKind::Inside,
+                                        );
+                                        ui.painter().rect_filled(
+                                            Rect::from_min_size(pos2(rect.left(), rect.top() + 3.0), vec2(2.0, 20.0)),
+                                            1.0,
+                                            mp.accent,
+                                        );
+                                    } else if btn.hovered() {
+                                        ui.painter().rect_filled(rect, 4.0, mp.toc_hover_bg);
+                                    }
+                                    let text_col = if active {
+                                        mp.toc_active_fg
+                                    } else {
+                                        ui.visuals().text_color()
+                                    };
+                                    let font = if active {
+                                        FontId::new(13.5, bold_family())
+                                    } else {
+                                        FontId::proportional(13.5)
+                                    };
+                                    ui.painter().text(
+                                        pos2(rect.left() + 8.0, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        &cat.name,
+                                        font,
+                                        text_col,
                                     );
-                                    ui.painter().rect_filled(
-                                        Rect::from_min_size(pos2(rect.left(), rect.top() + 3.0), vec2(2.0, 20.0)),
-                                        1.0,
-                                        mp.accent,
+                                    ui.painter().text(
+                                        pos2(rect.right() - 8.0, rect.center().y),
+                                        egui::Align2::RIGHT_CENTER,
+                                        format!("{count}"),
+                                        FontId::proportional(12.0),
+                                        ui.visuals().weak_text_color(),
                                     );
-                                } else if btn.hovered() {
-                                    ui.painter().rect_filled(rect, 4.0, mp.toc_hover_bg);
+                                    if btn.clicked() {
+                                        self.pending_scroll_cat = Some(cat_idx);
+                                        self.active_category = cat_idx;
+                                    }
                                 }
-                                let text_col = if active {
-                                    mp.toc_active_fg
-                                } else {
-                                    ui.visuals().text_color()
-                                };
-                                let font = if active { FontId::new(13.5, bold_family()) } else { FontId::proportional(13.5) };
-                                ui.painter().text(
-                                    pos2(rect.left() + 8.0, rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    &cat.name,
-                                    font,
-                                    text_col,
-                                );
-                                ui.painter().text(
-                                    pos2(rect.right() - 8.0, rect.center().y),
-                                    egui::Align2::RIGHT_CENTER,
-                                    format!("{count}"),
-                                    FontId::proportional(12.0),
-                                    ui.visuals().weak_text_color(),
-                                );
-                                if btn.clicked() {
-                                    self.pending_scroll_cat = Some(cat_idx);
-                                    self.active_category = cat_idx;
-                                }
-                            }
-                        });
+                            });
                     });
             });
 
@@ -854,133 +913,158 @@ impl ManualState {
 
             // 3. 右侧按分类排列的语法卡片（带高度缓存与视口裁剪）
             let right_w = (ui.available_width() - 1.0).max(200.0);
-            ui.allocate_ui_with_layout(vec2(right_w, avail.height()), egui::Layout::top_down(Align::Min), |ui| {
-                if match_count == 0 {
-                    ui.add_space(48.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("没有找到匹配的语法条目").size(16.0).strong());
-                        ui.add_space(6.0);
-                        ui.weak("试试搜索关键词：粗体、bold、换行、表格、details、上标、代码…");
-                        ui.add_space(10.0);
-                        if ui.button("清空搜索条件").clicked() {
-                            self.query.clear();
-                        }
-                    });
-                    return;
-                }
+            ui.allocate_ui_with_layout(
+                vec2(right_w, avail.height()),
+                egui::Layout::top_down(Align::Min),
+                |ui| {
+                    if match_count == 0 {
+                        ui.add_space(48.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(RichText::new("没有找到匹配的语法条目").size(16.0).strong());
+                            ui.add_space(6.0);
+                            ui.weak("试试搜索关键词：粗体、bold、换行、表格、details、上标、代码…");
+                            ui.add_space(10.0);
+                            if ui.button("清空搜索条件").clicked() {
+                                self.query.clear();
+                            }
+                        });
+                        return;
+                    }
 
-                let layout_key = hash_layout_key(&self.query, theme_id, cfg);
-                let had_pending_cat = self.pending_scroll_cat.is_some();
-                let had_pending_entry = self.pending_scroll_entry.is_some();
-                let force = had_pending_cat || had_pending_entry || self.preview_scroll_to.is_some();
-                let mut top_cat: Option<usize> = None;
+                    let layout_key = hash_layout_key(&self.query, theme_id, cfg);
+                    let had_pending_cat = self.pending_scroll_cat.is_some();
+                    let had_pending_entry = self.pending_scroll_entry.is_some();
+                    let force = had_pending_cat || had_pending_entry || self.preview_scroll_to.is_some();
+                    let mut top_cat: Option<usize> = None;
 
-                egui::ScrollArea::vertical()
-                    .id_salt("manual_cards_scroll")
-                    .auto_shrink(false)
-                    .show_viewport(ui, |ui, viewport| {
-                        let origin = ui.max_rect().top();
-                        egui::Frame::new()
-                            .inner_margin(Margin { left: 22, right: 22, top: 16, bottom: 48 })
-                            .show(ui, |ui| {
-                                let avail_w = ui.available_width();
-                                let content_w = if cfg.max_content_width > 0.0 {
-                                    avail_w.min(cfg.max_content_width * 2.0 + 60.0)
-                                } else {
-                                    avail_w
-                                };
-                                let side_pad = ((avail_w - content_w) * 0.5).max(0.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("manual_cards_scroll")
+                        .auto_shrink(false)
+                        .show_viewport(ui, |ui, viewport| {
+                            let origin = ui.max_rect().top();
+                            egui::Frame::new()
+                                .inner_margin(Margin {
+                                    left: 22,
+                                    right: 22,
+                                    top: 16,
+                                    bottom: 48,
+                                })
+                                .show(ui, |ui| {
+                                    let avail_w = ui.available_width();
+                                    let content_w = if cfg.max_content_width > 0.0 {
+                                        avail_w.min(cfg.max_content_width * 2.0 + 60.0)
+                                    } else {
+                                        avail_w
+                                    };
+                                    let side_pad = ((avail_w - content_w) * 0.5).max(0.0);
 
-                                if self.heights_filter_key != layout_key || (content_w - self.heights_width).abs() > 0.5 {
-                                    self.card_heights.fill(None);
-                                    self.heights_width = content_w;
-                                    self.heights_filter_key = layout_key;
-                                }
-
-                                ui.horizontal(|ui| {
-                                    if side_pad > 0.0 {
-                                        ui.add_space(side_pad);
+                                    if self.heights_filter_key != layout_key
+                                        || (content_w - self.heights_width).abs() > 0.5
+                                    {
+                                        self.card_heights.fill(None);
+                                        self.heights_width = content_w;
+                                        self.heights_filter_key = layout_key;
                                     }
-                                    ui.vertical(|ui| {
-                                        ui.set_width(content_w);
-                                        for (cat_idx, cat) in data.categories.iter().enumerate() {
-                                            let vis_entries: Vec<usize> =
-                                                cat.entry_indices.iter().copied().filter(|&i| matching[i]).collect();
-                                            if vis_entries.is_empty() {
-                                                continue;
-                                            }
-                                            if cat_idx > 0 {
-                                                ui.add_space(10.0);
-                                            }
-                                            let hdr_resp = ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(&cat.name)
-                                                        .font(FontId::new(19.0, bold_family()))
-                                                        .color(ui.visuals().strong_text_color()),
-                                                );
-                                                ui.add_space(8.0);
-                                                ui.weak(format!("{} 条", vis_entries.len()));
-                                            });
-                                            let hdr_rect = hdr_resp.response.rect;
-                                            if self.pending_scroll_cat == Some(cat_idx) {
-                                                ui.scroll_to_rect(hdr_rect, Some(Align::TOP));
-                                                self.pending_scroll_cat = None;
-                                            }
-                                            if top_cat.is_none() && (hdr_rect.bottom() - origin) >= viewport.top() + 8.0 {
-                                                top_cat = Some(cat_idx);
-                                            }
-                                            ui.add_space(6.0);
-                                            ui.painter().hline(
-                                                ui.available_rect_before_wrap().x_range(),
-                                                ui.cursor().top(),
-                                                Stroke::new(1.0, border_col),
-                                            );
-                                            ui.add_space(12.0);
 
-                                            for &entry_idx in &vis_entries {
-                                                let y = ui.cursor().top() - origin;
-                                                if !force
-                                                    && let Some(h) = self.card_heights[entry_idx]
-                                                    && (y + h < viewport.top() - 600.0 || y > viewport.bottom() + 600.0)
+                                    ui.horizontal(|ui| {
+                                        if side_pad > 0.0 {
+                                            ui.add_space(side_pad);
+                                        }
+                                        ui.vertical(|ui| {
+                                            ui.set_width(content_w);
+                                            for (cat_idx, cat) in data.categories.iter().enumerate() {
+                                                let vis_entries: Vec<usize> = cat
+                                                    .entry_indices
+                                                    .iter()
+                                                    .copied()
+                                                    .filter(|&i| matching[i])
+                                                    .collect();
+                                                if vis_entries.is_empty() {
+                                                    continue;
+                                                }
+                                                if cat_idx > 0 {
+                                                    ui.add_space(10.0);
+                                                }
+                                                let hdr_resp = ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(&cat.name)
+                                                            .font(FontId::new(19.0, bold_family()))
+                                                            .color(ui.visuals().strong_text_color()),
+                                                    );
+                                                    ui.add_space(8.0);
+                                                    ui.weak(format!("{} 条", vis_entries.len()));
+                                                });
+                                                let hdr_rect = hdr_resp.response.rect;
+                                                if self.pending_scroll_cat == Some(cat_idx) {
+                                                    ui.scroll_to_rect(hdr_rect, Some(Align::TOP));
+                                                    self.pending_scroll_cat = None;
+                                                }
+                                                if top_cat.is_none()
+                                                    && (hdr_rect.bottom() - origin) >= viewport.top() + 8.0
                                                 {
-                                                    ui.allocate_space(vec2(content_w, h));
-                                                    if top_cat.is_none() && y + h >= viewport.top() + 24.0 {
+                                                    top_cat = Some(cat_idx);
+                                                }
+                                                ui.add_space(6.0);
+                                                ui.painter().hline(
+                                                    ui.available_rect_before_wrap().x_range(),
+                                                    ui.cursor().top(),
+                                                    Stroke::new(1.0, border_col),
+                                                );
+                                                ui.add_space(12.0);
+
+                                                for &entry_idx in &vis_entries {
+                                                    let y = ui.cursor().top() - origin;
+                                                    if !force
+                                                        && let Some(h) = self.card_heights[entry_idx]
+                                                        && (y + h < viewport.top() - 600.0
+                                                            || y > viewport.bottom() + 600.0)
+                                                    {
+                                                        ui.allocate_space(vec2(content_w, h));
+                                                        if top_cat.is_none() && y + h >= viewport.top() + 24.0 {
+                                                            top_cat = Some(cat_idx);
+                                                        }
+                                                        ui.add_space(12.0);
+                                                        continue;
+                                                    }
+
+                                                    let start_y = ui.cursor().top();
+                                                    let (card_act, card_rect) = self.render_card(
+                                                        ui,
+                                                        &data.entries[entry_idx],
+                                                        entry_idx,
+                                                        theme_id,
+                                                        cfg,
+                                                    );
+                                                    if let Some(act) = card_act {
+                                                        action = Some(act);
+                                                    }
+                                                    if self.pending_scroll_entry.as_deref()
+                                                        == Some(data.entries[entry_idx].id.as_str())
+                                                    {
+                                                        ui.scroll_to_rect(card_rect, Some(Align::TOP));
+                                                        self.pending_scroll_entry = None;
+                                                    }
+                                                    let end_y = ui.cursor().top();
+                                                    self.card_heights[entry_idx] = Some((end_y - start_y).max(1.0));
+                                                    if top_cat.is_none() && (end_y - origin) >= viewport.top() + 24.0 {
                                                         top_cat = Some(cat_idx);
                                                     }
                                                     ui.add_space(12.0);
-                                                    continue;
                                                 }
-
-                                                let start_y = ui.cursor().top();
-                                                let (card_act, card_rect) =
-                                                    self.render_card(ui, &data.entries[entry_idx], entry_idx, theme_id, cfg);
-                                                if let Some(act) = card_act {
-                                                    action = Some(act);
-                                                }
-                                                if self.pending_scroll_entry.as_deref() == Some(data.entries[entry_idx].id.as_str()) {
-                                                    ui.scroll_to_rect(card_rect, Some(Align::TOP));
-                                                    self.pending_scroll_entry = None;
-                                                }
-                                                let end_y = ui.cursor().top();
-                                                self.card_heights[entry_idx] = Some((end_y - start_y).max(1.0));
-                                                if top_cat.is_none() && (end_y - origin) >= viewport.top() + 24.0 {
-                                                    top_cat = Some(cat_idx);
-                                                }
-                                                ui.add_space(12.0);
                                             }
-                                        }
+                                        });
                                     });
                                 });
-                            });
-                    });
+                        });
 
-                if !had_pending_cat
-                    && !had_pending_entry
-                    && let Some(c) = top_cat
-                {
-                    self.active_category = c;
-                }
-            });
+                    if !had_pending_cat
+                        && !had_pending_entry
+                        && let Some(c) = top_cat
+                    {
+                        self.active_category = c;
+                    }
+                },
+            );
         });
 
         action
@@ -1004,7 +1088,10 @@ impl ManualState {
         let accent = mp.accent;
 
         // 按需更新该卡片源码高亮与效果预览缓存
-        let src_font = FontId::new(cfg.editor_font_size.clamp(12.0, 22.0), FontFamily::Name("editor".into()));
+        let src_font = FontId::new(
+            cfg.editor_font_size.clamp(12.0, 22.0),
+            FontFamily::Name("editor".into()),
+        );
         let src_key = hash_pair(&(theme_id, cfg.editor_font_size.to_bits(), cfg.editor_font_family));
         let prev_key = hash_pair(&(
             theme_id,
@@ -1017,7 +1104,11 @@ impl ManualState {
 
         let cache = &mut self.caches[idx];
         if cache.source_job.is_none() || cache.source_key != src_key {
-            cache.source_job = Some(Arc::new(highlight::highlight_manual_source(&entry.code, theme_id, &src_font)));
+            cache.source_job = Some(Arc::new(highlight::highlight_manual_source(
+                &entry.code,
+                theme_id,
+                &src_font,
+            )));
             cache.source_key = src_key;
         }
         if cache.preview_doc.is_none() || cache.preview_key != prev_key {
@@ -1025,7 +1116,10 @@ impl ManualState {
             let parsed = markdown::parse(
                 &entry.code,
                 &th,
-                &ParseOptions { sup_sub: cfg.sup_sub, front_matter: cfg.front_matter },
+                &ParseOptions {
+                    sup_sub: cfg.sup_sub,
+                    front_matter: cfg.front_matter,
+                },
             );
             cache.preview_doc = Some((Arc::new(parsed), th));
             cache.preview_key = prev_key;
@@ -1095,7 +1189,11 @@ impl ManualState {
                 ui.label(&entry.summary);
                 if let Some(note) = &entry.note {
                     ui.add_space(2.0);
-                    ui.label(RichText::new(format!("注意：{note}")).size(12.5).color(ui.visuals().weak_text_color()));
+                    ui.label(
+                        RichText::new(format!("注意：{note}"))
+                            .size(12.5)
+                            .color(ui.visuals().weak_text_color()),
+                    );
                 }
 
                 // 3. 依赖设置的状态与一键开启按钮
@@ -1154,23 +1252,30 @@ impl ManualState {
                 // 左栏：源码（编辑器同款高亮 + 横向滚动 + 淡色行尾空格标志）
                 let mut left_ui = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(Rect::from_min_size(pos2(left_x + pad_x, row_top + pad_y), vec2(inner_col_w, 100_000.0)))
+                        .max_rect(Rect::from_min_size(
+                            pos2(left_x + pad_x, row_top + pad_y),
+                            vec2(inner_col_w, 100_000.0),
+                        ))
                         .layout(egui::Layout::top_down(Align::Min)),
                 );
-                left_ui.set_clip_rect(
-                    base_clip.intersect(Rect::from_x_y_ranges(
-                        (left_x + 1.0)..=(left_x + col_w - 1.0),
-                        -f32::INFINITY..=f32::INFINITY,
-                    )),
-                );
+                left_ui.set_clip_rect(base_clip.intersect(Rect::from_x_y_ranges(
+                    (left_x + 1.0)..=(left_x + col_w - 1.0),
+                    -f32::INFINITY..=f32::INFINITY,
+                )));
                 left_ui.spacing_mut().item_spacing.y = 0.0;
                 left_ui.set_width(inner_col_w);
-                left_ui.label(RichText::new("源码").size(11.5).color(left_ui.visuals().weak_text_color()));
+                left_ui.label(
+                    RichText::new("源码")
+                        .size(11.5)
+                        .color(left_ui.visuals().weak_text_color()),
+                );
                 left_ui.add_space(5.0);
                 let l_sep_y = left_ui.cursor().top();
-                left_ui
-                    .painter()
-                    .hline((left_x + pad_x)..=(left_x + col_w - pad_x), l_sep_y, Stroke::new(1.0, header_sep));
+                left_ui.painter().hline(
+                    (left_x + pad_x)..=(left_x + col_w - pad_x),
+                    l_sep_y,
+                    Stroke::new(1.0, header_sep),
+                );
                 left_ui.add_space(8.0);
                 let mut job = (*src_job).clone();
                 job.wrap.max_width = f32::INFINITY;
@@ -1185,29 +1290,40 @@ impl ManualState {
                     .show(&mut left_ui, |ui| {
                         ui.add(egui::Label::new(src_galley).selectable(true));
                     });
-                let src_pad_bottom = if needs_src_scroll { (pad_y - 3.0).max(4.0) } else { pad_y };
+                let src_pad_bottom = if needs_src_scroll {
+                    (pad_y - 3.0).max(4.0)
+                } else {
+                    pad_y
+                };
                 let left_bottom = left_ui.min_rect().bottom().max(left_ui.cursor().top()) + src_pad_bottom;
 
                 // 右栏：效果预览（复用主预览完全相同的解析和渲染逻辑）
                 let mut right_ui = ui.new_child(
                     UiBuilder::new()
-                        .max_rect(Rect::from_min_size(pos2(right_x + pad_x, row_top + pad_y), vec2(inner_col_w, 100_000.0)))
+                        .max_rect(Rect::from_min_size(
+                            pos2(right_x + pad_x, row_top + pad_y),
+                            vec2(inner_col_w, 100_000.0),
+                        ))
                         .layout(egui::Layout::top_down(Align::Min)),
                 );
-                right_ui.set_clip_rect(
-                    base_clip.intersect(Rect::from_x_y_ranges(
-                        (right_x + 1.0)..=(right_x + col_w - 1.0),
-                        -f32::INFINITY..=f32::INFINITY,
-                    )),
-                );
+                right_ui.set_clip_rect(base_clip.intersect(Rect::from_x_y_ranges(
+                    (right_x + 1.0)..=(right_x + col_w - 1.0),
+                    -f32::INFINITY..=f32::INFINITY,
+                )));
                 right_ui.spacing_mut().item_spacing.y = 0.0;
                 right_ui.set_width(inner_col_w);
-                right_ui.label(RichText::new("效果预览").size(11.5).color(right_ui.visuals().weak_text_color()));
+                right_ui.label(
+                    RichText::new("效果预览")
+                        .size(11.5)
+                        .color(right_ui.visuals().weak_text_color()),
+                );
                 right_ui.add_space(5.0);
                 let r_sep_y = right_ui.cursor().top();
-                right_ui
-                    .painter()
-                    .hline((right_x + pad_x)..=(right_x + col_w - pad_x), r_sep_y, Stroke::new(1.0, header_sep));
+                right_ui.painter().hline(
+                    (right_x + pad_x)..=(right_x + col_w - pad_x),
+                    r_sep_y,
+                    Stroke::new(1.0, header_sep),
+                );
                 right_ui.add_space(8.0);
                 let mut card_scroll = self
                     .preview_scroll_to
@@ -1240,12 +1356,14 @@ impl ManualState {
                 let row_bottom = left_bottom.max(right_bottom).max(row_top + 56.0);
                 let left_rect = Rect::from_min_max(pos2(left_x, row_top), pos2(left_x + col_w, row_bottom));
                 let right_rect = Rect::from_min_max(pos2(right_x, row_top), pos2(right_x + col_w, row_bottom));
-                ui.painter().set(left_fill_idx, Shape::rect_filled(left_rect, 6.0, src_bg));
+                ui.painter()
+                    .set(left_fill_idx, Shape::rect_filled(left_rect, 6.0, src_bg));
                 ui.painter().set(
                     left_stroke_idx,
                     Shape::rect_stroke(left_rect, 6.0, Stroke::new(1.0, border), StrokeKind::Inside),
                 );
-                ui.painter().set(right_fill_idx, Shape::rect_filled(right_rect, 6.0, prev_bg));
+                ui.painter()
+                    .set(right_fill_idx, Shape::rect_filled(right_rect, 6.0, prev_bg));
                 ui.painter().set(
                     right_stroke_idx,
                     Shape::rect_stroke(right_rect, 6.0, Stroke::new(1.0, border), StrokeKind::Inside),
@@ -1275,7 +1393,12 @@ fn draw_tag_pill(ui: &mut egui::Ui, tag: &str, mp: &theme::ManualPalette) {
     let sz = galley.size() + vec2(12.0, 4.0);
     let (rect, _) = ui.allocate_exact_size(sz, Sense::hover());
     ui.painter().rect_filled(rect, 4.0, col.gamma_multiply(0.14));
-    ui.painter().rect_stroke(rect, 4.0, Stroke::new(1.0, col.gamma_multiply(0.55)), StrokeKind::Inside);
+    ui.painter().rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, col.gamma_multiply(0.55)),
+        StrokeKind::Inside,
+    );
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -1332,7 +1455,10 @@ mod tests {
         for theme_id in ThemeId::ALL {
             for sup_sub in [false, true] {
                 let th = Theme::from_theme(theme_id, 16.0, 1.6, 0.75);
-                let opts = ParseOptions { sup_sub, front_matter: true };
+                let opts = ParseOptions {
+                    sup_sub,
+                    front_matter: true,
+                };
                 for entry in &data.entries {
                     let doc = markdown::parse(&entry.code, &th, &opts);
                     if entry.id != "html-comment" {
@@ -1482,7 +1608,8 @@ mod tests {
                                 "短示例"
                             };
                             let font = FontId::new(16.0, FontFamily::Name("editor".into()));
-                            let galley = ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, egui::Color32::WHITE));
+                            let galley =
+                                ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, egui::Color32::WHITE));
                             let actual_needs = galley.size().x > ui.available_width() + 0.5;
                             assert_eq!(actual_needs, needs_scroll);
                             let vis = theme::configure_horizontal_scroll(ui, actual_needs);

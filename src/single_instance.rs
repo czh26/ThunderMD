@@ -7,21 +7,21 @@ use crate::winutil;
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_WRITE,
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
 };
 use windows_sys::Win32::System::Threading::CreateMutexW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 
 const SINGLE_INSTANCE_FLAG_FILE: &str = "single_instance.flag";
 const MAX_PIPE_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -203,11 +203,13 @@ fn spawn_pipe_server(
                     std::thread::sleep(Duration::from_millis(100));
                     return true;
                 }
-                let mut guard = PipeHandleGuard { handle: h, connected: false };
-
-                let connected = unsafe {
-                    ConnectNamedPipe(h, std::ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED
+                let mut guard = PipeHandleGuard {
+                    handle: h,
+                    connected: false,
                 };
+
+                let connected =
+                    unsafe { ConnectNamedPipe(h, std::ptr::null_mut()) != 0 || GetLastError() == ERROR_PIPE_CONNECTED };
                 if connected {
                     guard.connected = true;
                     let mut payload = Vec::new();
@@ -285,12 +287,7 @@ fn write_all_pipe(handle: HANDLE, data: &[u8]) -> bool {
     true
 }
 
-fn send_payload_to_pipe_until(
-    pipe_path: &str,
-    payload: &[u8],
-    timeout: Duration,
-    retry_interval: Duration,
-) -> bool {
+fn send_payload_to_pipe_until(pipe_path: &str, payload: &[u8], timeout: Duration, retry_interval: Duration) -> bool {
     let pipe_w = winutil::to_wide_nul(pipe_path);
     let deadline = std::time::Instant::now() + timeout;
     loop {
@@ -337,7 +334,12 @@ fn send_payload_to_pipe_until(
 }
 
 fn send_payload_to_pipe(pipe_path: &str, payload: &[u8]) -> bool {
-    send_payload_to_pipe_until(pipe_path, payload, Duration::from_millis(1500), Duration::from_millis(100))
+    send_payload_to_pipe_until(
+        pipe_path,
+        payload,
+        Duration::from_millis(1500),
+        Duration::from_millis(100),
+    )
 }
 
 /// 在启动窗口前判断是否已有主实例：
@@ -434,7 +436,10 @@ mod tests {
         let hwnd_slot = Arc::new(AtomicIsize::new(0));
         spawn_pipe_server(test_pipe.clone(), tx, ctx_slot, hwnd_slot);
 
-        let sent_paths = vec![PathBuf::from(r"C:\notes\first.md"), PathBuf::from(r"C:\notes\second.md")];
+        let sent_paths = vec![
+            PathBuf::from(r"C:\notes\first.md"),
+            PathBuf::from(r"C:\notes\second.md"),
+        ];
         let payload = encode_cli_paths(&sent_paths);
         assert!(
             send_payload_to_pipe_until(&test_pipe, &payload, Duration::from_secs(5), Duration::from_millis(20)),

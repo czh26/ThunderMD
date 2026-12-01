@@ -3,9 +3,7 @@
 use crate::document::Document;
 use crate::markdown::bold_family;
 use crate::theme::{self, ActiveTabStyle, CHROME};
-use eframe::egui::{
-    self, pos2, vec2, Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Sense, Stroke, StrokeKind,
-};
+use eframe::egui::{self, Color32, CornerRadius, CursorIcon, FontId, Id, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -99,7 +97,11 @@ pub fn show(
                     let is_deleted = doc.is_externally_deleted();
                     let text_font = if is_active { active_font.clone() } else { font.clone() };
                     let fg = if is_deleted {
-                        if is_active { tc.deleted_active_fg } else { tc.deleted_idle_fg }
+                        if is_active {
+                            tc.deleted_active_fg
+                        } else {
+                            tc.deleted_idle_fg
+                        }
                     } else if is_active {
                         tc.active_fg
                     } else {
@@ -139,7 +141,8 @@ pub fn show(
                     let bolt_extra = if doc.is_welcome { 9.5 + 5.0 } else { 0.0 };
                     let title_w = (galley.size().x + dot_extra + bolt_extra).clamp(min_title_w, CHROME.tab_title_max_w);
                     let close_w = CHROME.tab_close_width;
-                    let total_w = CHROME.tab_pad_left + title_w + CHROME.tab_text_close_gap + close_w + CHROME.tab_pad_right;
+                    let total_w =
+                        CHROME.tab_pad_left + title_w + CHROME.tab_text_close_gap + close_w + CHROME.tab_pad_right;
 
                     let (slot_rect, _) = ui.allocate_exact_size(vec2(total_w, slot_h), Sense::hover());
                     let pill_rect =
@@ -153,7 +156,8 @@ pub fn show(
                         pos2(pill_rect.right() - CHROME.tab_pad_right, pill_bot),
                     );
 
-                    let title_resp = ui.interact(title_rect, Id::unique(("tab_title", doc.uid)), Sense::click_and_drag());
+                    let title_resp =
+                        ui.interact(title_rect, Id::unique(("tab_title", doc.uid)), Sense::click_and_drag());
                     let close_resp = ui.interact(close_rect, Id::unique(("tab_close", doc.uid)), Sense::click());
                     let hovered = title_resp.hovered() || close_resp.hovered();
 
@@ -298,7 +302,11 @@ pub fn show(
                         0.0
                     };
                     if let Some(first_r) = rects.first() {
-                        ui.painter().vline(line_x, first_r.y_range(), Stroke::new(CHROME.tab_drag_line_w, tc.accent));
+                        ui.painter().vline(
+                            line_x,
+                            first_r.y_range(),
+                            Stroke::new(CHROME.tab_drag_line_w, tc.accent),
+                        );
                     }
                     if ui.input(|i| !i.pointer.primary_down()) {
                         let to = if target > from { target - 1 } else { target };
@@ -313,8 +321,7 @@ pub fn show(
 
                 // 极简「+」新建标签按钮（矢量像素对齐 + 替代字形基线漂移）
                 let (plus_slot, _) = ui.allocate_exact_size(vec2(CHROME.new_tab_btn_width, slot_h), Sense::hover());
-                let plus_rect =
-                    Rect::from_min_max(pos2(plus_slot.left(), pill_top), pos2(plus_slot.right(), pill_bot));
+                let plus_rect = Rect::from_min_max(pos2(plus_slot.left(), pill_top), pos2(plus_slot.right(), pill_bot));
                 let plus_resp = ui.interact(plus_rect, Id::unique("tabs_new_btn"), Sense::click());
                 occupied_right_x = plus_rect.right();
                 if plus_resp.hovered() {
@@ -336,7 +343,8 @@ pub fn show(
             });
         });
 
-    ui.ctx().data_mut(|d| d.insert_temp(drag_id, DragState { dragging_uid: drag }));
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(drag_id, DragState { dragging_uid: drag }));
     (action, occupied_right_x)
 }
 

@@ -28,7 +28,11 @@ impl MdApp {
 
         let ppp = ctx.pixels_per_point().max(1.0);
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let focused = if self.shot.is_some() { !self.test_unfocused } else { ctx.input(|i| i.focused) };
+        let focused = if self.shot.is_some() {
+            !self.test_unfocused
+        } else {
+            ctx.input(|i| i.focused)
+        };
         let top_decor_px = if !self.use_system_titlebar_active && !self.dwm_rounded && !maximized {
             (1.0 * ppp).round().max(1.0)
         } else {
@@ -57,13 +61,23 @@ impl MdApp {
                 pos2(top_rect.left() + edge, top_rect.top() + edge),
                 pos2(top_rect.right() - edge, top_rect.bottom()),
             );
-            ui.interact(drag_rect, ui.make_persistent_id("top_bar_drag"), Sense::click_and_drag())
+            ui.interact(
+                drag_rect,
+                ui.make_persistent_id("top_bar_drag"),
+                Sense::click_and_drag(),
+            )
         });
 
         let split_left_active = spec.top_bar_left_bg.is_some() && self.settings.sidebar_open;
         if let Some(left_bg) = spec.top_bar_left_bg.filter(|_| split_left_active) {
-            let left_bg_r = Rect::from_min_max(top_rect.min, pos2(top_rect.left() + layout.split_bg_width, top_rect.max.y));
-            let right_bg_r = Rect::from_min_max(pos2(top_rect.left() + layout.split_bg_width, top_rect.min.y), top_rect.max);
+            let left_bg_r = Rect::from_min_max(
+                top_rect.min,
+                pos2(top_rect.left() + layout.split_bg_width, top_rect.max.y),
+            );
+            let right_bg_r = Rect::from_min_max(
+                pos2(top_rect.left() + layout.split_bg_width, top_rect.min.y),
+                top_rect.max,
+            );
             ui.painter().rect_filled(left_bg_r, 0.0, left_bg);
             ui.painter().rect_filled(right_bg_r, 0.0, spec.top_bar_bg);
         } else {
@@ -111,8 +125,16 @@ impl MdApp {
         }
 
         // 左区：徽标 + ThunderMD 字标 + ≡ 菜单钮
-        let left_fg = if split_left_active { spec.top_bar_left_fg } else { spec.text_fg };
-        let left_hover = if split_left_active { spec.sidebar.hover_bg } else { spec.hover_bg };
+        let left_fg = if split_left_active {
+            spec.top_bar_left_fg
+        } else {
+            spec.text_fg
+        };
+        let left_hover = if split_left_active {
+            spec.sidebar.hover_bg
+        } else {
+            spec.hover_bg
+        };
         let left_bg = if split_left_active {
             spec.top_bar_left_bg.unwrap_or(spec.top_bar_bg)
         } else {
@@ -120,7 +142,8 @@ impl MdApp {
         };
 
         theme::paint_brand_badge(ui.painter(), layout.badge_rect, spec, left_bg);
-        let avail_wordmark_w = (layout.menu_btn_rect.left() - CHROME.wordmark_safe_gap - layout.wordmark_pos.x).max(0.0);
+        let avail_wordmark_w =
+            (layout.menu_btn_rect.left() - CHROME.wordmark_safe_gap - layout.wordmark_pos.x).max(0.0);
         let mut candidates = [
             CHROME.wordmark_font_size,
             CHROME.wordmark_font_size_mid,
@@ -133,9 +156,8 @@ impl MdApp {
             candidates[0] = candidates[2];
             candidates[1] = candidates[2];
         }
-        let mut wm_galley = ui.fonts_mut(|f| {
-            f.layout_no_wrap(APP_NAME.into(), FontId::new(candidates[0], bold_family()), left_fg)
-        });
+        let mut wm_galley =
+            ui.fonts_mut(|f| f.layout_no_wrap(APP_NAME.into(), FontId::new(candidates[0], bold_family()), left_fg));
         for &sz in &candidates[1..] {
             if wm_galley.size().x <= avail_wordmark_w {
                 break;
@@ -144,12 +166,18 @@ impl MdApp {
         }
         let wm_y = theme::galley_ink_centered_pos_y(layout.content_top_px, layout.content_bot_px, &wm_galley, ppp);
         let wordmark_clip = Rect::from_min_max(top_rect.min, pos2(layout.menu_btn_rect.left() - 3.0, top_rect.max.y));
-        ui.painter()
-            .with_clip_rect(wordmark_clip)
-            .galley(pos2(theme::snap_px(layout.wordmark_pos.x, ppp), wm_y), wm_galley, left_fg);
+        ui.painter().with_clip_rect(wordmark_clip).galley(
+            pos2(theme::snap_px(layout.wordmark_pos.x, ppp), wm_y),
+            wm_galley,
+            left_fg,
+        );
 
         let menu_btn_rect = layout.menu_btn_rect;
-        let menu_resp = ui.interact(menu_btn_rect, ui.make_persistent_id("top_hamburger_menu"), Sense::click());
+        let menu_resp = ui.interact(
+            menu_btn_rect,
+            ui.make_persistent_id("top_hamburger_menu"),
+            Sense::click(),
+        );
         if menu_resp.hovered() {
             ui.painter()
                 .rect_filled(menu_btn_rect, CHROME.menu_btn_radius, left_hover);
@@ -168,172 +196,189 @@ impl MdApp {
 
         let mut pending_cmd: Option<Command> = None;
         let mut picked_theme: Option<ThemeId> = None;
-        Popup::menu(&menu_resp)
-            .gap(4.0)
-            .open_memory(menu_open_cmd)
-            .show(|ui| {
-                ui.set_min_width(148.0);
-                ui.menu_button("文件", |ui| {
-                    for cmd in [Command::NewTab, Command::New, Command::Open, Command::OpenFolder] {
-                        if self.menu_btn(ui, cmd) {
-                            pending_cmd = Some(cmd);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    for cmd in [Command::Save, Command::SaveAs, Command::CloseTab, Command::ReopenClosedTab] {
-                        if self.menu_btn(ui, cmd) {
-                            pending_cmd = Some(cmd);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    for cmd in [Command::ImportHtml, Command::ExportHtml, Command::ExportHtmlFragment] {
-                        if self.menu_btn(ui, cmd) {
-                            pending_cmd = Some(cmd);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if self.menu_btn(ui, Command::Quit) {
-                        pending_cmd = Some(Command::Quit);
+        Popup::menu(&menu_resp).gap(4.0).open_memory(menu_open_cmd).show(|ui| {
+            ui.set_min_width(148.0);
+            ui.menu_button("文件", |ui| {
+                for cmd in [Command::NewTab, Command::New, Command::Open, Command::OpenFolder] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
                         ui.close();
                     }
-                });
-
-                ui.menu_button("编辑", |ui| {
-                    for cmd in [Command::Find, Command::Replace, Command::FindNext, Command::FindPrev] {
-                        if self.menu_btn(ui, cmd) {
-                            pending_cmd = Some(cmd);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    for cmd in [Command::InlineCode, Command::CodeBlock] {
-                        if self.menu_btn(ui, cmd) {
-                            pending_cmd = Some(cmd);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    for cmd in [Command::PastePlain, Command::CopyAsMarkdown, Command::CopyAsHtml] {
-                        if self.menu_btn(ui, cmd) {
-                            pending_cmd = Some(cmd);
-                            ui.close();
-                        }
-                    }
-                });
-
-                ui.menu_button("视图", |ui| {
-                    for cmd in [Command::ViewEdit, Command::ViewSplit, Command::ViewPreview, Command::ToggleSourceMode] {
-                        if self.menu_btn(ui, cmd) {
-                            pending_cmd = Some(cmd);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    for cmd in [Command::ToggleSidebar, Command::SidebarFiles, Command::SidebarArticles, Command::SidebarOutline] {
-                        if self.menu_btn(ui, cmd) {
-                            pending_cmd = Some(cmd);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    for cmd in [Command::NextTab, Command::PrevTab] {
-                        if self.menu_btn(ui, cmd) {
-                            pending_cmd = Some(cmd);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    for cmd in [Command::FontBigger, Command::FontSmaller, Command::FontReset] {
-                        if self.menu_btn(ui, cmd) {
-                            pending_cmd = Some(cmd);
-                            ui.close();
-                        }
-                    }
-                });
-
-                ui.menu_button("主题", |ui| {
-                    if self.menu_btn(ui, Command::ToggleDayNight) {
-                        pending_cmd = Some(Command::ToggleDayNight);
+                }
+                ui.separator();
+                for cmd in [
+                    Command::Save,
+                    Command::SaveAs,
+                    Command::CloseTab,
+                    Command::ReopenClosedTab,
+                ] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
                         ui.close();
                     }
-                    ui.separator();
-                    for id in ThemeId::ALL {
-                        let selected = self.settings.theme == id;
-                        if ui.selectable_label(selected, id.full_label()).clicked() {
-                            picked_theme = Some(id);
-                            ui.close();
-                        }
-                    }
-                });
-
-                egui::containers::menu::SubMenuButton::new("设置")
-                    .config(egui::containers::menu::MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside))
-                    .ui(ui, |ui| {
-                        if self.menu_btn(ui, Command::OpenSettings) {
-                            pending_cmd = Some(Command::OpenSettings);
-                            ui.close();
-                        }
-                        if self.menu_btn(ui, Command::OpenShortcuts) {
-                            pending_cmd = Some(Command::OpenShortcuts);
-                            ui.close();
-                        }
-                        ui.separator();
-                        ui.label(egui::RichText::new("Markdown 扩展语法").strong());
-                        ui.checkbox(&mut self.settings.sup_sub, "上标 / 下标（^上标^、~下标~）")
-                            .on_hover_text("开启后单个 ~ 表示下标，删除线请使用 ~~文本~~");
-                        ui.checkbox(&mut self.settings.front_matter, "预览中显示 YAML Front Matter");
-                        ui.checkbox(&mut self.settings.code_line_numbers, "代码块显示行号");
-                        ui.separator();
-                        ui.label(egui::RichText::new("编辑器与标签").strong());
-                        ui.checkbox(&mut self.settings.auto_pair, "自动闭合括号与引号");
-                        ui.add_enabled(
-                            self.settings.auto_pair,
-                            egui::Checkbox::new(&mut self.settings.auto_pair_in_code, "代码块内也自动补全"),
-                        );
-                        ui.checkbox(&mut self.settings.restore_tabs, "启动时恢复上次打开的标签");
-                        ui.checkbox(&mut self.settings.auto_reload_external, "外部修改时自动重新加载");
-                        if ui
-                            .checkbox(&mut self.settings.single_instance, "单窗口模式（双击文件在已有窗口打开）")
-                            .changed()
-                        {
-                            self.on_single_instance_toggled(&ctx);
-                        }
-                        ui.separator();
-                        ui.label(egui::RichText::new("文件关联").strong());
-                        let status = self.file_assoc_status;
-                        let status_color = match status {
-                            AssocStatus::IsDefault => spec.semantic.success,
-                            AssocStatus::RegisteredPendingDefault => spec.semantic.warn,
-                            AssocStatus::NotRegistered => spec.muted_fg,
-                        };
-                        ui.horizontal(|ui| {
-                            if ui.button("设为默认 Markdown 编辑器").clicked() {
-                                pending_cmd = Some(Command::SetDefaultEditor);
-                                ui.close();
-                            }
-                            ui.label(egui::RichText::new(status.label()).size(11.5).color(status_color));
-                        });
-                        let is_reg = status != AssocStatus::NotRegistered;
-                        if ui.add_enabled(is_reg, egui::Button::new("取消关联")).clicked() {
-                            self.unregister_file_association();
-                            ui.close();
-                        }
-                    });
-
-                ui.menu_button("帮助", |ui| {
-                    if self.menu_btn(ui, Command::OpenWelcome) {
-                        pending_cmd = Some(Command::OpenWelcome);
+                }
+                ui.separator();
+                for cmd in [Command::ImportHtml, Command::ExportHtml, Command::ExportHtmlFragment] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
                         ui.close();
                     }
-                    if self.menu_btn(ui, Command::OpenManual) {
-                        pending_cmd = Some(Command::OpenManual);
-                        ui.close();
-                    }
-                });
+                }
+                ui.separator();
+                if self.menu_btn(ui, Command::Quit) {
+                    pending_cmd = Some(Command::Quit);
+                    ui.close();
+                }
             });
+
+            ui.menu_button("编辑", |ui| {
+                for cmd in [Command::Find, Command::Replace, Command::FindNext, Command::FindPrev] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for cmd in [Command::InlineCode, Command::CodeBlock] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for cmd in [Command::PastePlain, Command::CopyAsMarkdown, Command::CopyAsHtml] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
+                        ui.close();
+                    }
+                }
+            });
+
+            ui.menu_button("视图", |ui| {
+                for cmd in [
+                    Command::ViewEdit,
+                    Command::ViewSplit,
+                    Command::ViewPreview,
+                    Command::ToggleSourceMode,
+                ] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for cmd in [
+                    Command::ToggleSidebar,
+                    Command::SidebarFiles,
+                    Command::SidebarArticles,
+                    Command::SidebarOutline,
+                ] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for cmd in [Command::NextTab, Command::PrevTab] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for cmd in [Command::FontBigger, Command::FontSmaller, Command::FontReset] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
+                        ui.close();
+                    }
+                }
+            });
+
+            ui.menu_button("主题", |ui| {
+                if self.menu_btn(ui, Command::ToggleDayNight) {
+                    pending_cmd = Some(Command::ToggleDayNight);
+                    ui.close();
+                }
+                ui.separator();
+                for id in ThemeId::ALL {
+                    let selected = self.settings.theme == id;
+                    if ui.selectable_label(selected, id.full_label()).clicked() {
+                        picked_theme = Some(id);
+                        ui.close();
+                    }
+                }
+            });
+
+            egui::containers::menu::SubMenuButton::new("设置")
+                .config(
+                    egui::containers::menu::MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside),
+                )
+                .ui(ui, |ui| {
+                    if self.menu_btn(ui, Command::OpenSettings) {
+                        pending_cmd = Some(Command::OpenSettings);
+                        ui.close();
+                    }
+                    if self.menu_btn(ui, Command::OpenShortcuts) {
+                        pending_cmd = Some(Command::OpenShortcuts);
+                        ui.close();
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Markdown 扩展语法").strong());
+                    ui.checkbox(&mut self.settings.sup_sub, "上标 / 下标（^上标^、~下标~）")
+                        .on_hover_text("开启后单个 ~ 表示下标，删除线请使用 ~~文本~~");
+                    ui.checkbox(&mut self.settings.front_matter, "预览中显示 YAML Front Matter");
+                    ui.checkbox(&mut self.settings.code_line_numbers, "代码块显示行号");
+                    ui.separator();
+                    ui.label(egui::RichText::new("编辑器与标签").strong());
+                    ui.checkbox(&mut self.settings.auto_pair, "自动闭合括号与引号");
+                    ui.add_enabled(
+                        self.settings.auto_pair,
+                        egui::Checkbox::new(&mut self.settings.auto_pair_in_code, "代码块内也自动补全"),
+                    );
+                    ui.checkbox(&mut self.settings.restore_tabs, "启动时恢复上次打开的标签");
+                    ui.checkbox(&mut self.settings.auto_reload_external, "外部修改时自动重新加载");
+                    if ui
+                        .checkbox(
+                            &mut self.settings.single_instance,
+                            "单窗口模式（双击文件在已有窗口打开）",
+                        )
+                        .changed()
+                    {
+                        self.on_single_instance_toggled(&ctx);
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("文件关联").strong());
+                    let status = self.file_assoc_status;
+                    let status_color = match status {
+                        AssocStatus::IsDefault => spec.semantic.success,
+                        AssocStatus::RegisteredPendingDefault => spec.semantic.warn,
+                        AssocStatus::NotRegistered => spec.muted_fg,
+                    };
+                    ui.horizontal(|ui| {
+                        if ui.button("设为默认 Markdown 编辑器").clicked() {
+                            pending_cmd = Some(Command::SetDefaultEditor);
+                            ui.close();
+                        }
+                        ui.label(egui::RichText::new(status.label()).size(11.5).color(status_color));
+                    });
+                    let is_reg = status != AssocStatus::NotRegistered;
+                    if ui.add_enabled(is_reg, egui::Button::new("取消关联")).clicked() {
+                        self.unregister_file_association();
+                        ui.close();
+                    }
+                });
+
+            ui.menu_button("帮助", |ui| {
+                if self.menu_btn(ui, Command::OpenWelcome) {
+                    pending_cmd = Some(Command::OpenWelcome);
+                    ui.close();
+                }
+                if self.menu_btn(ui, Command::OpenManual) {
+                    pending_cmd = Some(Command::OpenManual);
+                    ui.close();
+                }
+            });
+        });
         menu_resp.on_hover_text("菜单（文件 / 编辑 / 视图 / 主题 / 设置 / 帮助）");
 
         // 右区：分段模式胶囊（编辑 | 分屏 | 预览）+ ⚡ 主题切换钮 + 自定义窗口三按钮
@@ -341,15 +386,9 @@ impl MdApp {
         self.theme_toggle_button_at(ui, layout.theme_btn_rect);
         if let Some(btns) = &layout.window_buttons {
             let split_x = split_left_active.then_some(top_rect.left() + layout.split_bg_width);
-            if let Some(vp_cmd) = window_frame::paint_window_controls(
-                ui,
-                btns,
-                spec,
-                split_x,
-                maximized,
-                focused,
-                self.test_hover_btn,
-            ) {
+            if let Some(vp_cmd) =
+                window_frame::paint_window_controls(ui, btns, spec, split_x, maximized, focused, self.test_hover_btn)
+            {
                 ctx.send_viewport_cmd(vp_cmd);
             }
         }
@@ -430,10 +469,15 @@ impl MdApp {
         let is_special = self.doc().is_special();
         let ppp = ui.ctx().pixels_per_point().max(1.0);
         let compact = rect.width() <= CHROME.mode_switch_width_compact + 2.0;
-        let font_sz = if compact { CHROME.mode_font_size_compact } else { CHROME.mode_font_size };
+        let font_sz = if compact {
+            CHROME.mode_font_size_compact
+        } else {
+            CHROME.mode_font_size
+        };
         ui.painter().add(ms.container_shadow.as_shape(rect, ms.outer_radius));
         ui.painter().rect_filled(rect, ms.outer_radius, ms.container_bg);
-        ui.painter().rect_stroke(rect, ms.outer_radius, ms.container_stroke, StrokeKind::Inside);
+        ui.painter()
+            .rect_stroke(rect, ms.outer_radius, ms.container_stroke, StrokeKind::Inside);
 
         let items = [
             (ViewMode::Edit, "编辑"),
@@ -442,7 +486,10 @@ impl MdApp {
         ];
         let seg_w = rect.width() / 3.0;
         for (idx, (mode_val, label)) in items.iter().enumerate() {
-            let seg_r = Rect::from_min_size(pos2(rect.left() + idx as f32 * seg_w, rect.top()), vec2(seg_w, rect.height()));
+            let seg_r = Rect::from_min_size(
+                pos2(rect.left() + idx as f32 * seg_w, rect.top()),
+                vec2(seg_w, rect.height()),
+            );
             let sense = if is_special { Sense::hover() } else { Sense::click() };
             let resp = ui.interact(seg_r, ui.make_persistent_id(("mode_seg", label)), sense);
             let active = !is_special && self.settings.mode == *mode_val;
@@ -450,7 +497,8 @@ impl MdApp {
             let inner_r = seg_r.shrink(CHROME.mode_inner_inset);
             if active {
                 ui.painter().rect_filled(inner_r, ms.inner_radius, ms.active_bg);
-                ui.painter().rect_stroke(inner_r, ms.inner_radius, ms.active_stroke, StrokeKind::Inside);
+                ui.painter()
+                    .rect_stroke(inner_r, ms.inner_radius, ms.active_stroke, StrokeKind::Inside);
             } else if !is_special && resp.hovered() {
                 ui.painter().rect_filled(inner_r, ms.inner_radius, spec.hover_bg);
             }
@@ -475,7 +523,11 @@ impl MdApp {
             } else {
                 ms.inactive_fg
             };
-            let font = if active { FontId::new(font_sz, bold_family()) } else { FontId::proportional(font_sz) };
+            let font = if active {
+                FontId::new(font_sz, bold_family())
+            } else {
+                FontId::proportional(font_sz)
+            };
             let label_galley = ui.fonts_mut(|f| f.layout_no_wrap((*label).to_string(), font, fg));
             let label_x = theme::snap_px(seg_r.center().x - label_galley.size().x * 0.5, ppp);
             let label_y = theme::galley_ink_centered_pos_y(content_top_px, content_bot_px, &label_galley, ppp);
@@ -503,7 +555,8 @@ impl MdApp {
         };
         ui.painter().add(ms.container_shadow.as_shape(rect, ms.outer_radius));
         ui.painter().rect_filled(rect, ms.outer_radius, bg);
-        ui.painter().rect_stroke(rect, ms.outer_radius, ms.container_stroke, StrokeKind::Inside);
+        ui.painter()
+            .rect_stroke(rect, ms.outer_radius, ms.container_stroke, StrokeKind::Inside);
         let bolt_side = (rect.width().min(rect.height()) - CHROME.theme_bolt_inset * 2.0).max(12.0);
         let bolt_rect = Rect::from_center_size(rect.center(), vec2(bolt_side, bolt_side));
         theme::paint_bolt_on(ui.painter(), bolt_rect, theme::BOLT_YELLOW, bg);
@@ -550,7 +603,8 @@ impl MdApp {
                     let right_sw = Rect::from_min_max(pos2(sw.center().x, sw.min.y), sw.max);
                     ui.painter().rect_filled(left_sw, 2.0, s.sidebar.bg);
                     ui.painter().rect_filled(right_sw, 2.0, s.accent);
-                    ui.painter().rect_stroke(sw, 3.0, Stroke::new(1.0, spec.border), StrokeKind::Inside);
+                    ui.painter()
+                        .rect_stroke(sw, 3.0, Stroke::new(1.0, spec.border), StrokeKind::Inside);
 
                     let mark = if active { "✓ " } else { "" };
                     let text_col = if active { spec.strong_fg } else { spec.text_fg };
@@ -588,7 +642,9 @@ impl MdApp {
 
     fn tab_bar(&mut self, ui: &mut egui::Ui, top_bar_bottom: f32, pill_top: f32, pill_bot: f32) -> f32 {
         let (action_opt, occupied_right) = tabs::show(ui, top_bar_bottom, pill_top, pill_bot, &self.docs, self.active);
-        let Some(action) = action_opt else { return occupied_right };
+        let Some(action) = action_opt else {
+            return occupied_right;
+        };
         match action {
             TabAction::Select(i) => {
                 if i < self.docs.len() {

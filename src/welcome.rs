@@ -6,8 +6,8 @@ use crate::markdown::bold_family;
 use crate::settings::{RecentFile, Settings};
 use crate::theme::{self, ThemeId, ThemeSpec};
 use eframe::egui::{
-    self, pos2, vec2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Shadow, Stroke,
-    StrokeKind,
+    self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Shadow, Stroke, StrokeKind, pos2,
+    vec2,
 };
 use std::path::PathBuf;
 
@@ -207,13 +207,8 @@ fn show_brand_header(
     );
 
     let title_x = badge_rect.right() + 13.0;
-    let title_galley = ui.fonts_mut(|f| {
-        f.layout_no_wrap(
-            "ThunderMD".into(),
-            FontId::new(19.0, bold_family()),
-            spec.strong_fg,
-        )
-    });
+    let title_galley =
+        ui.fonts_mut(|f| f.layout_no_wrap("ThunderMD".into(), FontId::new(19.0, bold_family()), spec.strong_fg));
     let sub_galley = ui.fonts_mut(|f| {
         f.layout_no_wrap(
             "极速 Markdown 创作空间 · 毫秒级实时渲染".into(),
@@ -221,8 +216,11 @@ fn show_brand_header(
             spec.muted_fg,
         )
     });
-    ui.painter()
-        .galley(pos2(title_x, hdr_rect.top() + 2.0), title_galley.clone(), spec.strong_fg);
+    ui.painter().galley(
+        pos2(title_x, hdr_rect.top() + 2.0),
+        title_galley.clone(),
+        spec.strong_fg,
+    );
     ui.painter()
         .galley(pos2(title_x, hdr_rect.top() + 26.0), sub_galley.clone(), spec.muted_fg);
 
@@ -242,9 +240,8 @@ fn show_brand_header(
         );
 
         let ver_text = concat!("v", env!("CARGO_PKG_VERSION"));
-        let ver_galley = ui.fonts_mut(|f| {
-            f.layout_no_wrap(ver_text.into(), FontId::new(11.5, FontFamily::Monospace), spec.muted_fg)
-        });
+        let ver_galley = ui
+            .fonts_mut(|f| f.layout_no_wrap(ver_text.into(), FontId::new(11.5, FontFamily::Monospace), spec.muted_fg));
         let ver_w = ver_galley.size().x + 14.0;
         let ver_rect = Rect::from_min_size(
             pos2(sc_rect.left() - 8.0 - ver_w, hdr_rect.center().y - 13.0),
@@ -276,7 +273,11 @@ fn show_brand_header(
             ui.painter().rect_filled(sc_rect, 6.0, sc_bg);
             ui.painter()
                 .rect_stroke(sc_rect, 6.0, Stroke::new(1.0, sc_border), StrokeKind::Inside);
-            let sc_fg = if sc_resp.hovered() { spec.strong_fg } else { spec.text_fg };
+            let sc_fg = if sc_resp.hovered() {
+                spec.strong_fg
+            } else {
+                spec.text_fg
+            };
             ui.painter().galley(
                 pos2(
                     sc_rect.center().x - sc_galley.size().x * 0.5,
@@ -304,9 +305,24 @@ fn show_action_tiles(
 ) -> Option<WelcomeAction> {
     let tiles = [
         (Command::New, "新建空白文档", "立即进入编辑与分屏", TileIcon::NewDoc),
-        (Command::Open, "打开本地文件", "支持 .md / .markdown / .txt", TileIcon::OpenFile),
-        (Command::OpenFolder, "打开工作目录", "侧边栏索引整库文章摘要", TileIcon::OpenFolder),
-        (Command::OpenManual, "内置语法说明书", "交互示例与一键插入文档", TileIcon::Manual),
+        (
+            Command::Open,
+            "打开本地文件",
+            "支持 .md / .markdown / .txt",
+            TileIcon::OpenFile,
+        ),
+        (
+            Command::OpenFolder,
+            "打开工作目录",
+            "侧边栏索引整库文章摘要",
+            TileIcon::OpenFolder,
+        ),
+        (
+            Command::OpenManual,
+            "内置语法说明书",
+            "交互示例与一键插入文档",
+            TileIcon::Manual,
+        ),
     ];
 
     let gap = 12.0;
@@ -376,8 +392,11 @@ fn paint_action_tile(
     ui.painter()
         .rect_stroke(rect, 10.0, Stroke::new(1.0, border_col), StrokeKind::Inside);
     if let Some(hi) = pal.glass_highlight {
-        ui.painter()
-            .hline((rect.left() + 8.0)..=(rect.right() - 8.0), rect.top() + 0.6, Stroke::new(1.0, hi));
+        ui.painter().hline(
+            (rect.left() + 8.0)..=(rect.right() - 8.0),
+            rect.top() + 0.6,
+            Stroke::new(1.0, hi),
+        );
     }
 
     // 左侧图标槽
@@ -404,18 +423,22 @@ fn paint_action_tile(
     } else {
         right_pad
     };
-    let title_galley = ui.fonts_mut(|f| {
-        f.layout_no_wrap(title.to_string(), FontId::new(13.5, bold_family()), spec.strong_fg)
-    });
+    let title_galley =
+        ui.fonts_mut(|f| f.layout_no_wrap(title.to_string(), FontId::new(13.5, bold_family()), spec.strong_fg));
     ui.painter()
-        .with_clip_rect(Rect::from_min_max(pos2(text_left, rect.top()), pos2(title_clip_right, rect.bottom())))
+        .with_clip_rect(Rect::from_min_max(
+            pos2(text_left, rect.top()),
+            pos2(title_clip_right, rect.bottom()),
+        ))
         .galley(pos2(text_left, title_y), title_galley, spec.strong_fg);
 
-    let sub_galley = ui.fonts_mut(|f| {
-        f.layout_no_wrap(subtitle.to_string(), FontId::proportional(11.5), spec.muted_fg)
-    });
+    let sub_galley =
+        ui.fonts_mut(|f| f.layout_no_wrap(subtitle.to_string(), FontId::proportional(11.5), spec.muted_fg));
     ui.painter()
-        .with_clip_rect(Rect::from_min_max(pos2(text_left, rect.top()), pos2(right_pad, rect.bottom())))
+        .with_clip_rect(Rect::from_min_max(
+            pos2(text_left, rect.top()),
+            pos2(right_pad, rect.bottom()),
+        ))
         .galley(pos2(text_left, sub_y), sub_galley, spec.muted_fg);
 
     resp.clicked()
@@ -467,8 +490,12 @@ fn paint_shortcut_keycaps(
         }
         let cap_r = Rect::from_min_size(pos2(x, center_y - cap_h * 0.5), vec2(cap_w, cap_h));
         ui.painter().rect_filled(cap_r, 4.0, spec.dialog.keycap_bg);
-        ui.painter()
-            .rect_stroke(cap_r, 4.0, Stroke::new(1.0, spec.dialog.keycap_border), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            cap_r,
+            4.0,
+            Stroke::new(1.0, spec.dialog.keycap_border),
+            StrokeKind::Inside,
+        );
         ui.painter().hline(
             (cap_r.left() + 2.5)..=(cap_r.right() - 2.5),
             cap_r.bottom() - 0.6,
@@ -482,7 +509,10 @@ fn paint_shortcut_keycaps(
             );
         }
         ui.painter().galley(
-            pos2(cap_r.center().x - galley.size().x * 0.5, cap_r.center().y - galley.size().y * 0.5 - 0.3),
+            pos2(
+                cap_r.center().x - galley.size().x * 0.5,
+                cap_r.center().y - galley.size().y * 0.5 - 0.3,
+            ),
             galley,
             fg,
         );
@@ -519,13 +549,8 @@ fn show_recent_card(
 
     // 头部栏
     let hdr_r = Rect::from_min_size(card_rect.min, vec2(max_w, header_h));
-    let hdr_left = ui.fonts_mut(|f| {
-        f.layout_no_wrap(
-            "最近打开的文稿".into(),
-            FontId::new(12.0, bold_family()),
-            spec.muted_fg,
-        )
-    });
+    let hdr_left =
+        ui.fonts_mut(|f| f.layout_no_wrap("最近打开的文稿".into(), FontId::new(12.0, bold_family()), spec.muted_fg));
     ui.painter().galley(
         pos2(hdr_r.left() + 14.0, hdr_r.center().y - hdr_left.size().y * 0.5),
         hdr_left,
@@ -540,7 +565,8 @@ fn show_recent_card(
             spec.muted_fg,
         );
     } else if has_unpinned {
-        let clear_galley = ui.fonts_mut(|f| f.layout_no_wrap("清空记录".into(), FontId::proportional(11.5), spec.muted_fg));
+        let clear_galley =
+            ui.fonts_mut(|f| f.layout_no_wrap("清空记录".into(), FontId::proportional(11.5), spec.muted_fg));
         let clear_w = clear_galley.size().x + 8.0;
         let clear_r = Rect::from_min_size(
             pos2(hdr_r.right() - 10.0 - clear_w, hdr_r.center().y - 10.0),
@@ -551,7 +577,11 @@ fn show_recent_card(
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             ui.painter().rect_filled(clear_r, 4.0, pal.row_hover_bg);
         }
-        let clear_fg = if clear_resp.hovered() { spec.accent } else { spec.muted_fg };
+        let clear_fg = if clear_resp.hovered() {
+            spec.accent
+        } else {
+            spec.muted_fg
+        };
         ui.painter().galley(
             pos2(
                 clear_r.center().x - clear_galley.size().x * 0.5,
@@ -564,11 +594,13 @@ fn show_recent_card(
             action = Some(WelcomeAction::ClearUnpinnedRecents);
         }
 
-        let prefix_g = ui.fonts_mut(|f| {
-            f.layout_no_wrap("点击即开 ·".into(), FontId::proportional(11.5), spec.muted_fg)
-        });
+        let prefix_g =
+            ui.fonts_mut(|f| f.layout_no_wrap("点击即开 ·".into(), FontId::proportional(11.5), spec.muted_fg));
         ui.painter().galley(
-            pos2(clear_r.left() - 2.0 - prefix_g.size().x, hdr_r.center().y - prefix_g.size().y * 0.5),
+            pos2(
+                clear_r.left() - 2.0 - prefix_g.size().x,
+                hdr_r.center().y - prefix_g.size().y * 0.5,
+            ),
             prefix_g,
             spec.muted_fg,
         );
@@ -581,8 +613,11 @@ fn show_recent_card(
         );
     }
 
-    ui.painter()
-        .hline((card_rect.left() + 1.0)..=(card_rect.right() - 1.0), hdr_r.bottom(), Stroke::new(1.0, spec.border));
+    ui.painter().hline(
+        (card_rect.left() + 1.0)..=(card_rect.right() - 1.0),
+        hdr_r.bottom(),
+        Stroke::new(1.0, spec.border),
+    );
 
     // 主体行
     let div_col = spec.border.gamma_multiply(0.6);
@@ -601,7 +636,11 @@ fn show_recent_card(
         ) {
             action = Some(WelcomeAction::CreateSampleDoc);
         }
-        ui.painter().hline((card_rect.left() + 14.0)..=(card_rect.right() - 14.0), r1.bottom(), Stroke::new(1.0, div_col));
+        ui.painter().hline(
+            (card_rect.left() + 14.0)..=(card_rect.right() - 14.0),
+            r1.bottom(),
+            Stroke::new(1.0, div_col),
+        );
 
         let r2 = Rect::from_min_size(pos2(card_rect.left(), r1.bottom()), vec2(max_w, row_h));
         if paint_onboarding_row(
@@ -617,7 +656,11 @@ fn show_recent_card(
         ) {
             action = Some(WelcomeAction::RunCommand(Command::ImportHtml));
         }
-        ui.painter().hline((card_rect.left() + 14.0)..=(card_rect.right() - 14.0), r2.bottom(), Stroke::new(1.0, div_col));
+        ui.painter().hline(
+            (card_rect.left() + 14.0)..=(card_rect.right() - 14.0),
+            r2.bottom(),
+            Stroke::new(1.0, div_col),
+        );
 
         let r3 = Rect::from_min_size(pos2(card_rect.left(), r2.bottom()), vec2(max_w, 30.0));
         let hint_g = ui.fonts_mut(|f| {
@@ -627,9 +670,11 @@ fn show_recent_card(
                 spec.muted_fg,
             )
         });
-        ui.painter()
-            .with_clip_rect(r3.shrink2(vec2(14.0, 0.0)))
-            .galley(pos2(r3.left() + 14.0, r3.center().y - hint_g.size().y * 0.5), hint_g, spec.muted_fg);
+        ui.painter().with_clip_rect(r3.shrink2(vec2(14.0, 0.0))).galley(
+            pos2(r3.left() + 14.0, r3.center().y - hint_g.size().y * 0.5),
+            hint_g,
+            spec.muted_fg,
+        );
     } else {
         for (i, item) in visible.iter().enumerate() {
             let row_top = hdr_r.bottom() + (i as f32) * row_h;
@@ -686,7 +731,11 @@ fn paint_onboarding_row(
         let bg_under = if resp.hovered() { pal.row_hover_bg } else { pal.card_bg };
         theme::paint_bolt_on(ui.painter(), br, theme::BOLT_YELLOW, bg_under);
     } else {
-        paint_import_icon(ui.painter(), pos2(icon_cx, cy), if resp.hovered() { spec.accent } else { spec.muted_fg });
+        paint_import_icon(
+            ui.painter(),
+            pos2(icon_cx, cy),
+            if resp.hovered() { spec.accent } else { spec.muted_fg },
+        );
     }
 
     let hint_g = ui.fonts_mut(|f| f.layout_no_wrap(right_hint.into(), FontId::proportional(11.5), spec.muted_fg));
@@ -699,7 +748,10 @@ fn paint_onboarding_row(
 
     let clip_right = (hint_x - 10.0).max(title_x + 40.0);
     ui.painter()
-        .with_clip_rect(Rect::from_min_max(pos2(title_x, row_rect.top()), pos2(clip_right, row_rect.bottom())))
+        .with_clip_rect(Rect::from_min_max(
+            pos2(title_x, row_rect.top()),
+            pos2(clip_right, row_rect.bottom()),
+        ))
         .galley(pos2(title_x, cy - title_g.size().y * 0.5), title_g.clone(), title_col);
 
     let badge_x = title_x + title_g.size().x + 8.0;
@@ -707,7 +759,10 @@ fn paint_onboarding_row(
         let br = Rect::from_min_size(pos2(badge_x, cy - 9.5), vec2(badge_w, 19.0));
         ui.painter().rect_filled(br, 4.0, pal.well_bg);
         ui.painter().galley(
-            pos2(br.center().x - badge_g.size().x * 0.5, br.center().y - badge_g.size().y * 0.5),
+            pos2(
+                br.center().x - badge_g.size().x * 0.5,
+                br.center().y - badge_g.size().y * 0.5,
+            ),
             badge_g,
             spec.muted_fg,
         );
@@ -784,7 +839,11 @@ fn paint_recent_row(
             ui.painter().rect_filled(remove_r, 5.0, spec.hover_bg);
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let x_col = if remove_resp.hovered() { spec.text_fg } else { spec.muted_fg };
+        let x_col = if remove_resp.hovered() {
+            spec.text_fg
+        } else {
+            spec.muted_fg
+        };
         theme::paint_close_x_icon(ui.painter(), remove_r.center(), 3.8, 1.4, x_col);
         if remove_resp.on_hover_text("从最近列表中移除").clicked() {
             remove_clicked = true;
@@ -825,13 +884,24 @@ fn paint_recent_row(
     } else {
         FontId::proportional(13.0)
     };
-    let name_col = if item.pinned || pointer_in_row { spec.strong_fg } else { spec.text_fg };
+    let name_col = if item.pinned || pointer_in_row {
+        spec.strong_fg
+    } else {
+        spec.text_fg
+    };
     let name_g = ui.fonts_mut(|f| f.layout_no_wrap(file_name, name_font, name_col));
     ui.painter()
-        .with_clip_rect(Rect::from_min_max(pos2(text_left, row_rect.top()), pos2(name_clip_right, row_rect.bottom())))
+        .with_clip_rect(Rect::from_min_max(
+            pos2(text_left, row_rect.top()),
+            pos2(name_clip_right, row_rect.bottom()),
+        ))
         .galley(pos2(text_left, cy - name_g.size().y * 0.5), name_g.clone(), name_col);
 
-    if let Some(parent_name) = item.path.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned())
+    if let Some(parent_name) = item
+        .path
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|s| s.to_string_lossy().into_owned())
         && !parent_name.is_empty()
     {
         let tag_g = ui.fonts_mut(|f| f.layout_no_wrap(parent_name, FontId::proportional(11.0), spec.muted_fg));
@@ -841,7 +911,10 @@ fn paint_recent_row(
             let tag_r = Rect::from_min_size(pos2(tag_x, cy - 9.5), vec2(tag_w, 19.0));
             ui.painter().rect_filled(tag_r, 4.0, pal.well_bg);
             ui.painter().galley(
-                pos2(tag_r.center().x - tag_g.size().x * 0.5, tag_r.center().y - tag_g.size().y * 0.5),
+                pos2(
+                    tag_r.center().x - tag_g.size().x * 0.5,
+                    tag_r.center().y - tag_g.size().y * 0.5,
+                ),
                 tag_g,
                 spec.muted_fg,
             );
@@ -927,16 +1000,14 @@ fn show_drop_hint(
         FontId::proportional(12.0)
     };
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(msg, font, fg));
-    ui.painter()
-        .with_clip_rect(rect.shrink2(vec2(12.0, 0.0)))
-        .galley(
-            pos2(
-                (rect.center().x - galley.size().x * 0.5).max(rect.left() + 12.0),
-                rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            fg,
-        );
+    ui.painter().with_clip_rect(rect.shrink2(vec2(12.0, 0.0))).galley(
+        pos2(
+            (rect.center().x - galley.size().x * 0.5).max(rect.left() + 12.0),
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
 }
 
 // ============================================================================
@@ -957,8 +1028,14 @@ fn paint_tile_icon(painter: &egui::Painter, center: Pos2, icon: TileIcon, color:
                 r.left_bottom(),
             ];
             painter.add(egui::epaint::PathShape::closed_line(pts, st));
-            painter.line_segment([pos2(r.right() - fold, r.top()), pos2(r.right() - fold, r.top() + fold)], st);
-            painter.line_segment([pos2(r.right() - fold, r.top() + fold), pos2(r.right(), r.top() + fold)], st);
+            painter.line_segment(
+                [pos2(r.right() - fold, r.top()), pos2(r.right() - fold, r.top() + fold)],
+                st,
+            );
+            painter.line_segment(
+                [pos2(r.right() - fold, r.top() + fold), pos2(r.right(), r.top() + fold)],
+                st,
+            );
             let pc = pos2(center.x, center.y + 1.5);
             painter.line_segment([pos2(pc.x - 2.8, pc.y), pos2(pc.x + 2.8, pc.y)], st);
             painter.line_segment([pos2(pc.x, pc.y - 2.8), pos2(pc.x, pc.y + 2.8)], st);
@@ -974,8 +1051,14 @@ fn paint_tile_icon(painter: &egui::Painter, center: Pos2, icon: TileIcon, color:
                 r.left_bottom(),
             ];
             painter.add(egui::epaint::PathShape::closed_line(pts, st));
-            painter.line_segment([pos2(r.right() - fold, r.top()), pos2(r.right() - fold, r.top() + fold)], st);
-            painter.line_segment([pos2(r.right() - fold, r.top() + fold), pos2(r.right(), r.top() + fold)], st);
+            painter.line_segment(
+                [pos2(r.right() - fold, r.top()), pos2(r.right() - fold, r.top() + fold)],
+                st,
+            );
+            painter.line_segment(
+                [pos2(r.right() - fold, r.top() + fold), pos2(r.right(), r.top() + fold)],
+                st,
+            );
             painter.hline((r.left() + 3.0)..=(r.right() - 3.0), center.y + 0.5, st);
             painter.hline((r.left() + 3.0)..=(r.right() - 4.5), center.y + 4.0, st);
         }
@@ -1064,8 +1147,14 @@ fn paint_import_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
         st,
     ));
     painter.line_segment([pos2(center.x, r.top()), pos2(center.x, r.bottom() - 3.0)], st);
-    painter.line_segment([pos2(center.x - 3.0, r.bottom() - 5.5), pos2(center.x, r.bottom() - 2.8)], st);
-    painter.line_segment([pos2(center.x + 3.0, r.bottom() - 5.5), pos2(center.x, r.bottom() - 2.8)], st);
+    painter.line_segment(
+        [pos2(center.x - 3.0, r.bottom() - 5.5), pos2(center.x, r.bottom() - 2.8)],
+        st,
+    );
+    painter.line_segment(
+        [pos2(center.x + 3.0, r.bottom() - 5.5), pos2(center.x, r.bottom() - 2.8)],
+        st,
+    );
 }
 
 fn paint_dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
@@ -1086,9 +1175,15 @@ fn paint_dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, s
         }
     };
     draw_dashed(pos2(rect.left() + r, rect.top()), pos2(rect.right() - r, rect.top()));
-    draw_dashed(pos2(rect.left() + r, rect.bottom()), pos2(rect.right() - r, rect.bottom()));
+    draw_dashed(
+        pos2(rect.left() + r, rect.bottom()),
+        pos2(rect.right() - r, rect.bottom()),
+    );
     draw_dashed(pos2(rect.left(), rect.top() + r), pos2(rect.left(), rect.bottom() - r));
-    draw_dashed(pos2(rect.right(), rect.top() + r), pos2(rect.right(), rect.bottom() - r));
+    draw_dashed(
+        pos2(rect.right(), rect.top() + r),
+        pos2(rect.right(), rect.bottom() - r),
+    );
 
     // 四角圆弧衔接
     let draw_arc = |center: Pos2, start_ang: f32, end_ang: f32| {
@@ -1158,10 +1253,7 @@ mod tests {
                     });
                     out.textures_delta.clear();
                     let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
-                    assert!(
-                        !primitives.is_empty(),
-                        "{id:?} {size:?} produced zero primitives"
-                    );
+                    assert!(!primitives.is_empty(), "{id:?} {size:?} produced zero primitives");
                 }
             }
         }

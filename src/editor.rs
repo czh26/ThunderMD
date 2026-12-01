@@ -6,9 +6,9 @@ use crate::convert;
 use crate::document::Document;
 use crate::highlight::FindOverlay;
 use eframe::egui::{
-    self,
+    self, Align, Event, FontFamily, ImeEvent, Key, TextEdit,
     text::{CCursor, CCursorRange},
-    vec2, Align, Event, FontFamily, ImeEvent, Key, TextEdit,
+    vec2,
 };
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -62,7 +62,10 @@ pub fn apply_edit(
     let id = editor_id(doc.uid);
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     let default_pos = CCursor::new(doc.text.chars().count());
-    let before = state.cursor.char_range().unwrap_or_else(|| CCursorRange::one(default_pos));
+    let before = state
+        .cursor
+        .char_range()
+        .unwrap_or_else(|| CCursorRange::one(default_pos));
     let mut undoer = state.undoer();
     undoer.add_undo(&(before, doc.text.clone()));
 
@@ -97,7 +100,10 @@ impl TextPatch {
         if self.new_sel_chars.start == self.new_sel_chars.end {
             CCursorRange::one(CCursor::new(self.new_sel_chars.start))
         } else {
-            CCursorRange::two(CCursor::new(self.new_sel_chars.start), CCursor::new(self.new_sel_chars.end))
+            CCursorRange::two(
+                CCursor::new(self.new_sel_chars.start),
+                CCursor::new(self.new_sel_chars.end),
+            )
         }
     }
 }
@@ -148,9 +154,7 @@ pub fn smart_paste(
         insert_text(ctx, doc, &md);
         return true;
     }
-    if paste_html_as_md
-        && let Some(html) = clipboard::get_html()
-    {
+    if paste_html_as_md && let Some(html) = clipboard::get_html() {
         let md = convert::html_to_markdown(&html);
         if !md.trim().is_empty() {
             insert_text(ctx, doc, &md);
@@ -164,7 +168,11 @@ pub fn smart_paste(
         pending_images.push(pending);
         return true;
     }
-    if let Some(txt) = fallback_text.filter(|s| !s.is_empty()).map(str::to_owned).or_else(clipboard::get_text) {
+    if let Some(txt) = fallback_text
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(clipboard::get_text)
+    {
         insert_text(ctx, doc, &txt);
         return true;
     }
@@ -203,7 +211,10 @@ fn wrap_pair(ch: char) -> Option<(char, char)> {
 }
 
 fn is_closing_delim(ch: char) -> bool {
-    matches!(ch, ')' | ']' | '}' | '"' | '\'' | '`' | '）' | '】' | '”' | '’' | '》' | '」')
+    matches!(
+        ch,
+        ')' | ']' | '}' | '"' | '\'' | '`' | '）' | '】' | '”' | '’' | '》' | '」'
+    )
 }
 
 /// 判断给定字节偏移是否处于围栏代码块（``` / ~~~）内部。
@@ -301,7 +312,12 @@ pub fn autopair(
 
             // 2. 开符号自动补全（不补全 * _ ~ =）
             let close = open_pair_close(ch)?;
-            if ch == '\'' && text[..b_start].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()) {
+            if ch == '\''
+                && text[..b_start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
                 return None;
             }
             if ch == '`' && text[..b_start].ends_with("``") {
@@ -387,8 +403,16 @@ pub fn insert_code_block(ctx: &egui::Context, doc: &mut Document) {
         let r = sorted_char_range(before);
         let b0 = char_to_byte(text, r.start);
         let b1 = char_to_byte(text, r.end);
-        let prefix = if b0 > 0 && !text[..b0].ends_with('\n') { "\n" } else { "" };
-        let suffix = if b1 < text.len() && !text[b1..].starts_with('\n') { "\n" } else { "" };
+        let prefix = if b0 > 0 && !text[..b0].ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
+        let suffix = if b1 < text.len() && !text[b1..].starts_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
         if r.start < r.end {
             let sel = text[b0..b1].to_string();
             let insert = format!("{prefix}```\n{sel}\n```{suffix}");
@@ -501,9 +525,12 @@ fn process_pre_events(
                     consumed = true;
                 }
             }
-            Event::Key { key: Key::Backspace, pressed: true, modifiers, .. }
-                if !composing && !modifiers.ctrl && !modifiers.command && !modifiers.alt && !modifiers.shift =>
-            {
+            Event::Key {
+                key: Key::Backspace,
+                pressed: true,
+                modifiers,
+                ..
+            } if !composing && !modifiers.ctrl && !modifiers.command && !modifiers.alt && !modifiers.shift => {
                 let sel = current_selection_chars(ctx, doc.uid, &doc.text);
                 if let Some(patch) = autopair(
                     &doc.text,
@@ -516,9 +543,12 @@ fn process_pre_events(
                     consumed = true;
                 }
             }
-            Event::Key { key: Key::Enter, pressed: true, modifiers, .. }
-                if !composing && !modifiers.ctrl && !modifiers.command && !modifiers.alt && !modifiers.shift =>
-            {
+            Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                modifiers,
+                ..
+            } if !composing && !modifiers.ctrl && !modifiers.command && !modifiers.alt && !modifiers.shift => {
                 let sel = current_selection_chars(ctx, doc.uid, &doc.text);
                 if let Some(patch) = fence_enter_patch(&doc.text, sel) {
                     apply_text_patch(ctx, doc, patch);
@@ -588,12 +618,22 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Editor
             let s = buf.as_str();
             let mid_frame_mutated = layouter_calls > 0;
             layouter_calls += 1;
-            let overlay = (!mid_frame_mutated && find_synced && s.len() == find.cached_text_len()).then_some(FindOverlay {
-                matches: find.matches.as_slice(),
-                current: Some(find.current),
-                key: find.overlay_key,
-            });
-            hl.layout_galley(ui, version, s, theme_id, &font_id, wrap_width, overlay, mid_frame_mutated)
+            let overlay =
+                (!mid_frame_mutated && find_synced && s.len() == find.cached_text_len()).then_some(FindOverlay {
+                    matches: find.matches.as_slice(),
+                    current: Some(find.current),
+                    key: find.overlay_key,
+                });
+            hl.layout_galley(
+                ui,
+                version,
+                s,
+                theme_id,
+                &font_id,
+                wrap_width,
+                overlay,
+                mid_frame_mutated,
+            )
         };
 
         egui::ScrollArea::vertical()
@@ -606,14 +646,23 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Editor
                 } else {
                     (0.0, f32::INFINITY)
                 };
-                let min_sz = if pad > 0.0 { vec2(target_w, avail_size.y) } else { avail_size };
+                let min_sz = if pad > 0.0 {
+                    vec2(target_w, avail_size.y)
+                } else {
+                    avail_size
+                };
                 let mut render_edit = |ui: &mut egui::Ui| {
                     let cur_line_slot = ui.painter().add(egui::Shape::Noop);
                     let out = TextEdit::multiline(text)
                         .id(id)
                         .desired_width(target_w)
                         .min_size(min_sz)
-                        .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 18, right: 16, top: 14, bottom: 32 }))
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                            left: 18,
+                            right: 16,
+                            top: 14,
+                            bottom: 32,
+                        }))
                         .lock_focus(true)
                         .layouter(&mut layouter)
                         .show(ui);
@@ -622,7 +671,10 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Editor
                         && cr.primary == cr.secondary
                     {
                         let spec = crate::theme::current(&ctx);
-                        let c_rect = out.galley.pos_from_cursor(cr.primary).translate(out.galley_pos.to_vec2());
+                        let c_rect = out
+                            .galley
+                            .pos_from_cursor(cr.primary)
+                            .translate(out.galley_pos.to_vec2());
                         let band = egui::Rect::from_min_max(
                             egui::pos2(out.response.response.rect.left(), c_rect.top()),
                             egui::pos2(out.response.response.rect.right(), c_rect.bottom()),
@@ -660,11 +712,17 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Editor
                 }
                 let resp = output.response.response;
                 resp.context_menu(|ui| {
-                    if ui.add_enabled(has_selection, egui::Button::new("剪切\tCtrl+X")).clicked() {
+                    if ui
+                        .add_enabled(has_selection, egui::Button::new("剪切\tCtrl+X"))
+                        .clicked()
+                    {
                         ctx_action = Some(ContextAction::Cut);
                         ui.close();
                     }
-                    if ui.add_enabled(has_selection, egui::Button::new("复制\tCtrl+C")).clicked() {
+                    if ui
+                        .add_enabled(has_selection, egui::Button::new("复制\tCtrl+C"))
+                        .clicked()
+                    {
                         ctx_action = Some(ContextAction::Copy);
                         ui.close();
                     }
@@ -728,7 +786,10 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Editor
         ctx.memory_mut(|m| m.request_focus(id));
     }
 
-    EditorOutput { command, pending_images }
+    EditorOutput {
+        command,
+        pending_images,
+    }
 }
 
 #[cfg(test)]
@@ -894,7 +955,10 @@ mod tests {
 
         // 第 0 帧完成聚焦与初始布局，后续每帧在行尾输入 'p' 并紧跟空闲帧验证不跳行
         let (huan_top, band, ime) = run_frame(&mut doc, Vec::new());
-        assert!(band.center().y < huan_top, "initial frame band={band:?} huan_top={huan_top}");
+        assert!(
+            band.center().y < huan_top,
+            "initial frame band={band:?} huan_top={huan_top}"
+        );
         if let Some(c) = ime {
             assert!(c.center().y < huan_top, "initial frame ime={c:?} huan_top={huan_top}");
         }

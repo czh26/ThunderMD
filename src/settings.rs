@@ -1,6 +1,6 @@
 //! 应用持久化设置。
 
-use crate::theme::{deserialize_dark_theme_fallback, ThemeId};
+use crate::theme::{ThemeId, deserialize_dark_theme_fallback};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -172,12 +172,18 @@ impl Default for Settings {
 
 impl Settings {
     pub fn now_unix_secs() -> u64 {
-        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
     }
 
     fn sort_recent_files(&mut self) {
-        self.recent_files
-            .sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.last_opened_unix.cmp(&a.last_opened_unix)));
+        self.recent_files.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.last_opened_unix.cmp(&a.last_opened_unix))
+        });
     }
 
     fn truncate_recent_files(&mut self) {
@@ -205,7 +211,11 @@ impl Settings {
             pinned = self.recent_files[pos].pinned;
             self.recent_files.remove(pos);
         }
-        let entry = RecentFile { path: clean, pinned, last_opened_unix: now_unix };
+        let entry = RecentFile {
+            path: clean,
+            pinned,
+            last_opened_unix: now_unix,
+        };
         if pinned {
             self.recent_files.insert(0, entry);
         } else {
@@ -296,7 +306,9 @@ impl Settings {
         let prefix_bs = format!("{del_lower}\\");
         let prefix_fs = format!("{del_lower}/");
         self.recent_files.retain(|r| {
-            let p_lower = crate::winutil::clean_path(&r.path).to_string_lossy().to_ascii_lowercase();
+            let p_lower = crate::winutil::clean_path(&r.path)
+                .to_string_lossy()
+                .to_ascii_lowercase();
             p_lower != del_lower && !p_lower.starts_with(&prefix_bs) && !p_lower.starts_with(&prefix_fs)
         });
     }
@@ -439,7 +451,10 @@ mod tests {
         assert!(empty.auto_reload_external);
         assert!(Settings::default().auto_reload_external);
 
-        let custom = Settings { auto_reload_external: false, ..Default::default() };
+        let custom = Settings {
+            auto_reload_external: false,
+            ..Default::default()
+        };
         let json = serde_json::to_string(&custom).unwrap();
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert!(!loaded.auto_reload_external);
@@ -454,7 +469,10 @@ mod tests {
         let off: Settings = serde_json::from_str(r#"{ "auto_backup_interval_secs": 0 }"#).unwrap();
         assert_eq!(off.auto_backup_interval_secs, 0);
 
-        let custom = Settings { auto_backup_interval_secs: 120, ..Default::default() };
+        let custom = Settings {
+            auto_backup_interval_secs: 120,
+            ..Default::default()
+        };
         let json = serde_json::to_string(&custom).unwrap();
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.auto_backup_interval_secs, 120);

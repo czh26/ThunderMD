@@ -14,8 +14,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 static NEXT_UID: AtomicU64 = AtomicU64::new(1);
@@ -160,7 +160,8 @@ pub struct Document {
 
 impl Document {
     pub fn ensure_parsed(&mut self, ctx: &egui::Context, cfg: &ParseConfig<'_>) {
-        self.parsed.ensure_parsed(ctx, &self.text, self.version, cfg, self.last_edit_at);
+        self.parsed
+            .ensure_parsed(ctx, &self.text, self.version, cfg, self.last_edit_at);
     }
 
     pub fn new_empty() -> Self {

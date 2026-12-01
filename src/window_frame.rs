@@ -1,9 +1,9 @@
 //! 自定义无边框窗口框架：顶栏几何布局计算、标题栏控制按钮绘制、四边四角缩放命中与 Win10 边框降级。
 
-use crate::theme::{self, ThemeSpec, CHROME, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W};
+use crate::theme::{self, CHROME, SIDEBAR_DEFAULT_W, SIDEBAR_MAX_W, SIDEBAR_MIN_W, ThemeSpec};
 use eframe::egui::{
-    self, pos2, vec2, Color32, Context, CornerRadius, CursorIcon, LayerId, Order, Painter, PointerButton, Pos2, Rect,
-    ResizeDirection, Sense, Shadow, Stroke, StrokeKind, ViewportCommand,
+    self, Color32, Context, CornerRadius, CursorIcon, LayerId, Order, Painter, PointerButton, Pos2, Rect,
+    ResizeDirection, Sense, Shadow, Stroke, StrokeKind, ViewportCommand, pos2, vec2,
 };
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -104,18 +104,42 @@ pub fn compute_top_bar_layout(
     let ppp = ppp.max(1.0);
     let (sb_min, sb_max) = effective_sidebar_bounds(top_rect.width());
     let compact = top_rect.width() < CHROME.compact_width_threshold;
-    let gap = if compact { CHROME.right_section_gap_compact } else { CHROME.right_section_gap };
+    let gap = if compact {
+        CHROME.right_section_gap_compact
+    } else {
+        CHROME.right_section_gap
+    };
     let right_margin = if show_window_controls {
-        if compact { CHROME.win_right_margin_compact } else { CHROME.win_right_margin }
+        if compact {
+            CHROME.win_right_margin_compact
+        } else {
+            CHROME.win_right_margin
+        }
     } else if compact {
         CHROME.sys_right_margin_compact
     } else {
         CHROME.sys_right_margin
     };
-    let mode_w = if compact { CHROME.mode_switch_width_compact } else { CHROME.mode_switch_width };
-    let theme_w = if compact { CHROME.theme_btn_width_compact } else { CHROME.theme_btn_width };
-    let btn_w = if compact { CHROME.win_btn_width_compact } else { CHROME.win_btn_width };
-    let btn_gap = if compact { CHROME.win_btn_gap_compact } else { CHROME.win_btn_gap };
+    let mode_w = if compact {
+        CHROME.mode_switch_width_compact
+    } else {
+        CHROME.mode_switch_width
+    };
+    let theme_w = if compact {
+        CHROME.theme_btn_width_compact
+    } else {
+        CHROME.theme_btn_width
+    };
+    let btn_w = if compact {
+        CHROME.win_btn_width_compact
+    } else {
+        CHROME.win_btn_width
+    };
+    let btn_gap = if compact {
+        CHROME.win_btn_gap_compact
+    } else {
+        CHROME.win_btn_gap
+    };
 
     let bar_top_px = (top_rect.top() * ppp).round();
     let bar_bot_px = (top_rect.bottom() * ppp).round();
@@ -150,23 +174,46 @@ pub fn compute_top_bar_layout(
 
         right_cursor = min_vis.left() - gap;
         Some([
-            WindowBtnLayout { kind: WindowControlBtn::Minimize, visual_rect: min_vis, hit_rect: min_hit },
-            WindowBtnLayout { kind: WindowControlBtn::Maximize, visual_rect: max_vis, hit_rect: max_hit },
-            WindowBtnLayout { kind: WindowControlBtn::Close, visual_rect: close_vis, hit_rect: close_hit },
+            WindowBtnLayout {
+                kind: WindowControlBtn::Minimize,
+                visual_rect: min_vis,
+                hit_rect: min_hit,
+            },
+            WindowBtnLayout {
+                kind: WindowControlBtn::Maximize,
+                visual_rect: max_vis,
+                hit_rect: max_hit,
+            },
+            WindowBtnLayout {
+                kind: WindowControlBtn::Close,
+                visual_rect: close_vis,
+                hit_rect: close_hit,
+            },
         ])
     } else {
         None
     };
 
     let theme_btn_rect = Rect::from_min_size(pos2(right_cursor - theme_w, pill_top), vec2(theme_w, btn_h));
-    let mode_rect = Rect::from_min_size(pos2(theme_btn_rect.left() - gap - mode_w, pill_top), vec2(mode_w, btn_h));
+    let mode_rect = Rect::from_min_size(
+        pos2(theme_btn_rect.left() - gap - mode_w, pill_top),
+        vec2(mode_w, btn_h),
+    );
 
     // 侧栏打开时，左分色宽与左控件区保持完全同宽，防止窄窗标签落入深色左栏
     let min_left_w = CHROME.compact_sidebar_min_w;
-    let tabs_left_gap = if compact { CHROME.tabs_left_gap_compact } else { CHROME.tabs_left_gap };
-    let tabs_right_gap = if compact { CHROME.tabs_right_gap_compact } else { CHROME.tabs_right_gap };
-    let max_left_w =
-        (mode_rect.left() - tabs_right_gap - tabs_left_gap - CHROME.tabs_min_region_w - top_rect.left()).max(min_left_w);
+    let tabs_left_gap = if compact {
+        CHROME.tabs_left_gap_compact
+    } else {
+        CHROME.tabs_left_gap
+    };
+    let tabs_right_gap = if compact {
+        CHROME.tabs_right_gap_compact
+    } else {
+        CHROME.tabs_right_gap
+    };
+    let max_left_w = (mode_rect.left() - tabs_right_gap - tabs_left_gap - CHROME.tabs_min_region_w - top_rect.left())
+        .max(min_left_w);
     let split_bg_width = if sidebar_open {
         sidebar_w.clamp(sb_min, sb_max).min(max_left_w)
     } else {
@@ -179,8 +226,16 @@ pub fn compute_top_bar_layout(
     };
     let left_controls_rect = Rect::from_min_size(top_rect.min, vec2(left_w, top_rect.height()));
 
-    let left_pad = if compact { CHROME.top_left_pad_compact } else { CHROME.top_left_pad };
-    let badge_sz = if compact { CHROME.badge_size_compact } else { CHROME.badge_size };
+    let left_pad = if compact {
+        CHROME.top_left_pad_compact
+    } else {
+        CHROME.top_left_pad
+    };
+    let badge_sz = if compact {
+        CHROME.badge_size_compact
+    } else {
+        CHROME.badge_size
+    };
     let (badge_top, badge_bot) = theme::snap_centered_span_px(content_top_px, content_bot_px, badge_sz, ppp);
     let badge_w = (badge_sz * ppp).round() / ppp;
     let badge_rect = Rect::from_min_size(
@@ -193,8 +248,16 @@ pub fn compute_top_bar_layout(
         CHROME.badge_wordmark_gap
     };
     let wordmark_pos = pos2(badge_rect.right() + wordmark_gap, cy);
-    let menu_right_pad = if compact { CHROME.menu_right_pad_compact } else { CHROME.menu_right_pad };
-    let menu_sz = if compact { CHROME.menu_btn_size_compact } else { CHROME.menu_btn_size };
+    let menu_right_pad = if compact {
+        CHROME.menu_right_pad_compact
+    } else {
+        CHROME.menu_right_pad
+    };
+    let menu_sz = if compact {
+        CHROME.menu_btn_size_compact
+    } else {
+        CHROME.menu_btn_size
+    };
     let (menu_top, menu_bot) = theme::snap_centered_span_px(content_top_px, content_bot_px, menu_sz, ppp);
     let menu_btn_rect = Rect::from_min_size(
         pos2(left_controls_rect.right() - menu_right_pad - menu_sz, menu_top),
@@ -257,17 +320,24 @@ pub fn hit_test_resize_border(
     let near_top = dy_top < corner_px;
     let near_bottom = dy_bottom < corner_px;
 
-    Some(match (on_top || near_top, on_bottom || near_bottom, on_left || near_left, on_right || near_right) {
-        (true, _, true, _) if on_top || on_left => ResizeDirection::NorthWest,
-        (true, _, _, true) if on_top || on_right => ResizeDirection::NorthEast,
-        (_, true, true, _) if on_bottom || on_left => ResizeDirection::SouthWest,
-        (_, true, _, true) if on_bottom || on_right => ResizeDirection::SouthEast,
-        (true, _, _, _) => ResizeDirection::North,
-        (_, true, _, _) => ResizeDirection::South,
-        (_, _, true, _) => ResizeDirection::West,
-        (_, _, _, true) => ResizeDirection::East,
-        _ => return None,
-    })
+    Some(
+        match (
+            on_top || near_top,
+            on_bottom || near_bottom,
+            on_left || near_left,
+            on_right || near_right,
+        ) {
+            (true, _, true, _) if on_top || on_left => ResizeDirection::NorthWest,
+            (true, _, _, true) if on_top || on_right => ResizeDirection::NorthEast,
+            (_, true, true, _) if on_bottom || on_left => ResizeDirection::SouthWest,
+            (_, true, _, true) if on_bottom || on_right => ResizeDirection::SouthEast,
+            (true, _, _, _) => ResizeDirection::North,
+            (_, true, _, _) => ResizeDirection::South,
+            (_, _, true, _) => ResizeDirection::West,
+            (_, _, _, true) => ResizeDirection::East,
+            _ => return None,
+        },
+    )
 }
 
 pub fn resize_cursor(dir: ResizeDirection) -> CursorIcon {
@@ -443,7 +513,11 @@ pub(crate) fn compute_window_btn_colors(
         let fg = lerp_color(fg_h, wc.close_icon_active, active_t);
         (bg, st, fg)
     } else {
-        let hover_bg_base = if on_left_split { wc.on_left_split_hover_bg } else { wc.bg_hover };
+        let hover_bg_base = if on_left_split {
+            wc.on_left_split_hover_bg
+        } else {
+            wc.bg_hover
+        };
         let bg_h = lerp_color(idle_bg, hover_bg_base, hover_t);
         let bg = lerp_color(bg_h, wc.bg_active, active_t);
         let st_h = lerp_stroke(wc.stroke_idle, wc.stroke_hover, hover_t);
@@ -575,7 +649,10 @@ pub fn handle_window_frame_chrome(
         let ppp = ctx.pixels_per_point().max(1.0);
         let visible_win_rect = Rect::from_min_max(win_rect.min, pos2(win_rect.max.x, win_rect.max.y - 1.0 / ppp));
         let bw = theme::snap_stroke_width(1.0, ppp);
-        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, egui::Id::unique("thundermd_win_border")));
+        let painter = ctx.layer_painter(LayerId::new(
+            Order::Foreground,
+            egui::Id::unique("thundermd_win_border"),
+        ));
         painter.rect_stroke(
             visible_win_rect,
             0.0,
@@ -587,11 +664,15 @@ pub fn handle_window_frame_chrome(
 
 /// 若新版存储目录尚无 `app.ron` 而旧版（`MdPad`）存在配置，则自动迁移用户设置与标题栏开关。
 pub fn migrate_legacy_storage_if_needed(new_app_id: &str, old_app_id: &str) {
-    let Some(new_dir) = eframe::storage_dir(new_app_id) else { return };
+    let Some(new_dir) = eframe::storage_dir(new_app_id) else {
+        return;
+    };
     if new_dir.join("app.ron").exists() {
         return;
     }
-    let Some(old_dir) = eframe::storage_dir(old_app_id) else { return };
+    let Some(old_dir) = eframe::storage_dir(old_app_id) else {
+        return;
+    };
     if !old_dir.is_dir() {
         return;
     }
@@ -657,7 +738,7 @@ pub fn save_startup_use_system_titlebar(app_id: &str, enabled: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{ThemeId, TopBarBottomLine, STATUS_BAR_H, TOP_BAR_H};
+    use crate::theme::{STATUS_BAR_H, TOP_BAR_H, ThemeId, TopBarBottomLine};
 
     #[test]
     fn top_bar_layout_wide_and_minimum_480_never_overlap() {
@@ -676,7 +757,10 @@ mod tests {
 
                 assert!(l.badge_rect.right() < l.menu_btn_rect.left(), "{id:?} w={width}");
                 assert!(l.left_controls_rect.right() < l.tabs_rect.left(), "{id:?} w={width}");
-                assert!((l.left_controls_rect.width() - l.split_bg_width).abs() < 0.01, "{id:?} w={width}");
+                assert!(
+                    (l.left_controls_rect.width() - l.split_bg_width).abs() < 0.01,
+                    "{id:?} w={width}"
+                );
                 assert!(
                     l.tabs_rect.width() >= CHROME.tabs_min_region_w - 0.5,
                     "{id:?} tabs width too small at {width}: {}",
@@ -684,19 +768,34 @@ mod tests {
                 );
                 assert!(l.tabs_rect.right() < l.mode_rect.left(), "{id:?} w={width}");
                 assert!(l.mode_rect.right() < l.theme_btn_rect.left(), "{id:?} w={width}");
-                assert!(l.theme_btn_rect.right() < btns[0].visual_rect.left(), "{id:?} w={width}");
-                assert!(btns[0].visual_rect.right() < btns[1].visual_rect.left(), "{id:?} w={width}");
-                assert!(btns[1].visual_rect.right() < btns[2].visual_rect.left(), "{id:?} w={width}");
+                assert!(
+                    l.theme_btn_rect.right() < btns[0].visual_rect.left(),
+                    "{id:?} w={width}"
+                );
+                assert!(
+                    btns[0].visual_rect.right() < btns[1].visual_rect.left(),
+                    "{id:?} w={width}"
+                );
+                assert!(
+                    btns[1].visual_rect.right() < btns[2].visual_rect.left(),
+                    "{id:?} w={width}"
+                );
                 assert!(btns[2].visual_rect.right() <= top.right(), "{id:?} w={width}");
 
                 // 确保 480px 窄窗左侧字标可用宽度足以完整容纳 9 字符 "ThunderMD" 而不被截断
                 let avail_wordmark_w = l.menu_btn_rect.left() - CHROME.wordmark_safe_gap - l.wordmark_pos.x;
-                assert!(avail_wordmark_w >= 82.0, "{id:?} w={width} avail_wordmark_w={avail_wordmark_w}");
+                assert!(
+                    avail_wordmark_w >= 82.0,
+                    "{id:?} w={width} avail_wordmark_w={avail_wordmark_w}"
+                );
 
                 // 最大化下关闭热区覆盖屏幕最右上角像素
                 let max_l = compute_top_bar_layout(top, true, 220.0, true, true, 0.0, bot_decor, 1.0);
                 let max_btns = max_l.window_buttons.unwrap();
-                assert!(max_btns[2].hit_rect.contains(pos2(width - 0.1, 0.1)), "{id:?} w={width}");
+                assert!(
+                    max_btns[2].hit_rect.contains(pos2(width - 0.1, 0.1)),
+                    "{id:?} w={width}"
+                );
             }
 
             // 回退系统标题栏时不生成自绘窗口三按钮
@@ -721,7 +820,11 @@ mod tests {
         for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
             for top_decor in [0.0_f32, 1.0] {
                 for bot_decor in [0.0_f32, 1.0, (CHROME.top_bar_gradient_line_w * ppp).round()] {
-                    let c_top = if top_decor > 0.0 { (1.0 * ppp).round().max(1.0) } else { 0.0 };
+                    let c_top = if top_decor > 0.0 {
+                        (1.0 * ppp).round().max(1.0)
+                    } else {
+                        0.0
+                    };
                     let c_bot = (TOP_BAR_H * ppp).round() - bot_decor;
                     let (pt, pb) = theme::snap_centered_span_px(c_top, c_bot, CHROME.top_pill_height, ppp);
                     let pt_px = (pt * ppp).round();
@@ -769,11 +872,16 @@ mod tests {
 
         let dir = PathBuf::from(std::env::var("THUNDERMD_MEASURE_DIR").expect("set THUNDERMD_MEASURE_DIR"));
         let px_diff = |a: [u8; 3], b: [u8; 3]| -> i32 {
-            (a[0] as i32 - b[0] as i32).abs()
-                + (a[1] as i32 - b[1] as i32).abs()
-                + (a[2] as i32 - b[2] as i32).abs()
+            (a[0] as i32 - b[0] as i32).abs() + (a[1] as i32 - b[1] as i32).abs() + (a[2] as i32 - b[2] as i32).abs()
         };
-        let scan_y_bounds = |img: &image::RgbaImage, x0: usize, x1: usize, y0: usize, y1_excl: usize, ref_rgb: [u8; 3], thresh: i32| -> (usize, usize) {
+        let scan_y_bounds = |img: &image::RgbaImage,
+                             x0: usize,
+                             x1: usize,
+                             y0: usize,
+                             y1_excl: usize,
+                             ref_rgb: [u8; 3],
+                             thresh: i32|
+         -> (usize, usize) {
             let mut min_y = usize::MAX;
             let mut max_y = 0usize;
             for y in y0..y1_excl {
@@ -806,7 +914,11 @@ mod tests {
                     let top2 = img.get_pixel(mid_x as u32, 2).0;
                     px_diff([top0[0], top0[1], top0[2]], [top2[0], top2[1], top2[2]]) > 10
                 };
-                let outer_px = if has_outer_border { (1.0 * ppp).round().max(1.0) as usize } else { 0 };
+                let outer_px = if has_outer_border {
+                    (1.0 * ppp).round().max(1.0) as usize
+                } else {
+                    0
+                };
 
                 // ---- 1. 顶栏像素范围与结构线探测 ----
                 let tb_h_px = (TOP_BAR_H * ppp).round() as usize;
@@ -842,11 +954,20 @@ mod tests {
                 let pill_top_px = (layout.pill_top * ppp).round() as usize;
                 let pill_bot_px = (layout.pill_bot * ppp).round() as usize;
                 let tab_x0 = ((layout.tabs_rect.left() + CHROME.tab_pad_left) * ppp).round() as usize;
-                let tab_x1 = (tab_x0 + (80.0 * ppp) as usize).min(((layout.tabs_rect.right() - CHROME.tab_close_width) * ppp) as usize);
+                let tab_x1 = (tab_x0 + (80.0 * ppp) as usize)
+                    .min(((layout.tabs_rect.right() - CHROME.tab_close_width) * ppp) as usize);
                 let tab_bg_rgb = to_rgb(spec.tabs.active_bg);
                 let top_inset = (3.0 * ppp).round().max(2.0) as usize;
                 let bot_inset = (7.5 * ppp).round().max(4.0) as usize;
-                let (tab_min, tab_max) = scan_y_bounds(&img, tab_x0, tab_x1, pill_top_px + top_inset, pill_bot_px - bot_inset, tab_bg_rgb, 38);
+                let (tab_min, tab_max) = scan_y_bounds(
+                    &img,
+                    tab_x0,
+                    tab_x1,
+                    pill_top_px + top_inset,
+                    pill_bot_px - bot_inset,
+                    tab_bg_rgb,
+                    38,
+                );
                 let tab_top_pad = tab_min - tb_top;
                 let tab_bot_pad = (tb_bot - 1) - tab_max;
                 let tab_diff = tab_top_pad.abs_diff(tab_bot_pad);
@@ -883,7 +1004,11 @@ mod tests {
                         "{fname} expected status top border at compensated row y={sb_panel_top}"
                     );
                 }
-                let sb_top_decor = if has_sb_top { (1.0 * ppp).round().max(1.0) as usize } else { 0 };
+                let sb_top_decor = if has_sb_top {
+                    (1.0 * ppp).round().max(1.0) as usize
+                } else {
+                    0
+                };
                 let sb_top = sb_panel_top + sb_top_decor;
                 let sb_bot = h - bot_occluded;
 
@@ -979,7 +1104,10 @@ mod tests {
                 assert!(rb_diff <= 1, "{fname} SB_PillBox top={rb_top_pad} bot={rb_bot_pad}");
                 assert!(ri_diff <= 1, "{fname} SB_PillInk top={ri_top_pad} bot={ri_bot_pad}");
                 assert!(wm_diff <= 1, "{fname} TB_Wordmark top={wm_top_pad} bot={wm_bot_pad}");
-                assert!(tab_diff <= 1, "{fname} TB_ActiveTab top={tab_top_pad} bot={tab_bot_pad}");
+                assert!(
+                    tab_diff <= 1,
+                    "{fname} TB_ActiveTab top={tab_top_pad} bot={tab_bot_pad}"
+                );
                 assert!(mp_diff <= 1, "{fname} TB_ModePill top={mp_top_pad} bot={mp_bot_pad}");
             }
         }
@@ -991,44 +1119,95 @@ mod tests {
         let manual_y = 42.0..=772.0;
 
         // 四角 L 型热区
-        assert_eq!(hit_test_resize_border(win, pos2(2.0, 2.0), 5.0, 10.0, None, 3.0), Some(ResizeDirection::NorthWest));
-        assert_eq!(hit_test_resize_border(win, pos2(8.5, 2.0), 5.0, 10.0, None, 3.0), Some(ResizeDirection::NorthWest));
-        assert_eq!(hit_test_resize_border(win, pos2(2.0, 8.5), 5.0, 10.0, None, 3.0), Some(ResizeDirection::NorthWest));
-        assert_eq!(hit_test_resize_border(win, pos2(1198.0, 2.0), 5.0, 10.0, None, 3.0), Some(ResizeDirection::NorthEast));
-        assert_eq!(hit_test_resize_border(win, pos2(2.0, 798.0), 5.0, 10.0, None, 3.0), Some(ResizeDirection::SouthWest));
-        assert_eq!(hit_test_resize_border(win, pos2(1198.0, 798.0), 5.0, 10.0, None, 3.0), Some(ResizeDirection::SouthEast));
+        assert_eq!(
+            hit_test_resize_border(win, pos2(2.0, 2.0), 5.0, 10.0, None, 3.0),
+            Some(ResizeDirection::NorthWest)
+        );
+        assert_eq!(
+            hit_test_resize_border(win, pos2(8.5, 2.0), 5.0, 10.0, None, 3.0),
+            Some(ResizeDirection::NorthWest)
+        );
+        assert_eq!(
+            hit_test_resize_border(win, pos2(2.0, 8.5), 5.0, 10.0, None, 3.0),
+            Some(ResizeDirection::NorthWest)
+        );
+        assert_eq!(
+            hit_test_resize_border(win, pos2(1198.0, 2.0), 5.0, 10.0, None, 3.0),
+            Some(ResizeDirection::NorthEast)
+        );
+        assert_eq!(
+            hit_test_resize_border(win, pos2(2.0, 798.0), 5.0, 10.0, None, 3.0),
+            Some(ResizeDirection::SouthWest)
+        );
+        assert_eq!(
+            hit_test_resize_border(win, pos2(1198.0, 798.0), 5.0, 10.0, None, 3.0),
+            Some(ResizeDirection::SouthEast)
+        );
 
         // 四边中段
-        assert_eq!(hit_test_resize_border(win, pos2(600.0, 2.0), 5.0, 10.0, None, 3.0), Some(ResizeDirection::North));
-        assert_eq!(hit_test_resize_border(win, pos2(600.0, 798.0), 5.0, 10.0, None, 3.0), Some(ResizeDirection::South));
-        assert_eq!(hit_test_resize_border(win, pos2(2.0, 400.0), 5.0, 10.0, None, 3.0), Some(ResizeDirection::West));
-        assert_eq!(hit_test_resize_border(win, pos2(1197.0, 400.0), 5.0, 10.0, None, 3.0), Some(ResizeDirection::East));
+        assert_eq!(
+            hit_test_resize_border(win, pos2(600.0, 2.0), 5.0, 10.0, None, 3.0),
+            Some(ResizeDirection::North)
+        );
+        assert_eq!(
+            hit_test_resize_border(win, pos2(600.0, 798.0), 5.0, 10.0, None, 3.0),
+            Some(ResizeDirection::South)
+        );
+        assert_eq!(
+            hit_test_resize_border(win, pos2(2.0, 400.0), 5.0, 10.0, None, 3.0),
+            Some(ResizeDirection::West)
+        );
+        assert_eq!(
+            hit_test_resize_border(win, pos2(1197.0, 400.0), 5.0, 10.0, None, 3.0),
+            Some(ResizeDirection::East)
+        );
 
         // 内部点与外部点不得命中（含紧贴角点内侧的 7,7）
         assert_eq!(hit_test_resize_border(win, pos2(7.0, 7.0), 5.0, 10.0, None, 3.0), None);
-        assert_eq!(hit_test_resize_border(win, pos2(600.0, 400.0), 5.0, 10.0, None, 3.0), None);
-        assert_eq!(hit_test_resize_border(win, pos2(-1.0, 400.0), 5.0, 10.0, None, 3.0), None);
+        assert_eq!(
+            hit_test_resize_border(win, pos2(600.0, 400.0), 5.0, 10.0, None, 3.0),
+            None
+        );
+        assert_eq!(
+            hit_test_resize_border(win, pos2(-1.0, 400.0), 5.0, 10.0, None, 3.0),
+            None
+        );
 
         // 语法说明书模式下右侧滚动条中段收窄到 3px
-        assert_eq!(hit_test_resize_border(win, pos2(1196.0, 400.0), 5.0, 10.0, Some(&manual_y), 3.0), None);
-        assert_eq!(hit_test_resize_border(win, pos2(1198.0, 400.0), 5.0, 10.0, Some(&manual_y), 3.0), Some(ResizeDirection::East));
+        assert_eq!(
+            hit_test_resize_border(win, pos2(1196.0, 400.0), 5.0, 10.0, Some(&manual_y), 3.0),
+            None
+        );
+        assert_eq!(
+            hit_test_resize_border(win, pos2(1198.0, 400.0), 5.0, 10.0, Some(&manual_y), 3.0),
+            Some(ResizeDirection::East)
+        );
     }
 
     #[test]
     fn env_hover_parser_and_ron_flag_fallback_work() {
-        assert_eq!(WindowControlBtn::from_env_str("minimize"), Some(WindowControlBtn::Minimize));
+        assert_eq!(
+            WindowControlBtn::from_env_str("minimize"),
+            Some(WindowControlBtn::Minimize)
+        );
         assert_eq!(WindowControlBtn::from_env_str("MAX"), Some(WindowControlBtn::Maximize));
         assert_eq!(WindowControlBtn::from_env_str("close"), Some(WindowControlBtn::Close));
         assert_eq!(WindowControlBtn::from_env_str("unknown"), None);
 
         assert_eq!(parse_use_system_flag_from_ron("(use_system_titlebar:true)"), Some(true));
-        assert_eq!(parse_use_system_flag_from_ron("(use_system_titlebar: false)"), Some(false));
+        assert_eq!(
+            parse_use_system_flag_from_ron("(use_system_titlebar: false)"),
+            Some(false)
+        );
         assert_eq!(parse_use_system_flag_from_ron("(theme: ZenHorizon)"), None);
     }
 
     #[test]
     fn window_control_transition_colors_have_no_dark_or_gray_dip() {
-        assert_eq!(lerp_color(Color32::TRANSPARENT, Color32::WHITE, 0.5).to_array(), [128, 128, 128, 128]);
+        assert_eq!(
+            lerp_color(Color32::TRANSPARENT, Color32::WHITE, 0.5).to_array(),
+            [128, 128, 128, 128]
+        );
 
         for id in ThemeId::ALL {
             let spec = id.spec();
@@ -1060,8 +1239,12 @@ mod tests {
                             "{id:?} {kind:?} left={on_left_split} t={t} leaked semi-transparent bg over shadow"
                         );
                         for ch_idx in 0..3 {
-                            let lo = bar_bg.to_array()[ch_idx].min(target_bg.to_array()[ch_idx]).saturating_sub(1);
-                            let hi = bar_bg.to_array()[ch_idx].max(target_bg.to_array()[ch_idx]).saturating_add(1);
+                            let lo = bar_bg.to_array()[ch_idx]
+                                .min(target_bg.to_array()[ch_idx])
+                                .saturating_sub(1);
+                            let hi = bar_bg.to_array()[ch_idx]
+                                .max(target_bg.to_array()[ch_idx])
+                                .saturating_add(1);
                             let val = bg.to_array()[ch_idx];
                             assert!(
                                 (lo..=hi).contains(&val),

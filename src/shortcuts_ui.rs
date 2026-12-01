@@ -5,7 +5,7 @@ use crate::dialog;
 use crate::keymap::{Keymap, Shortcut};
 use crate::markdown::bold_family;
 use crate::theme;
-use eframe::egui::{self, pos2, vec2, Align, CursorIcon, Event, FontId, Key, Margin, Rect, Sense, Stroke, UiBuilder};
+use eframe::egui::{self, Align, CursorIcon, Event, FontId, Key, Margin, Rect, Sense, Stroke, UiBuilder, pos2, vec2};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -43,8 +43,7 @@ pub fn export_overrides_json(keymap: &Keymap) -> Result<String, String> {
 }
 
 pub fn import_overrides_json(json: &str) -> Result<Keymap, String> {
-    let map: BTreeMap<String, String> =
-        serde_json::from_str(json).map_err(|e| format!("解析快捷键 JSON 失败：{e}"))?;
+    let map: BTreeMap<String, String> = serde_json::from_str(json).map_err(|e| format!("解析快捷键 JSON 失败：{e}"))?;
     Ok(Keymap::from_overrides(&map))
 }
 
@@ -70,7 +69,11 @@ fn apply_capture_key(
     }
     if let Some(sc) = Shortcut::from_event(key, physical_key, modifiers) {
         if let Some(existing) = keymap.find_conflict(target, sc) {
-            *conflict = Some(PendingConflict { target, existing, shortcut: sc });
+            *conflict = Some(PendingConflict {
+                target,
+                existing,
+                shortcut: sc,
+            });
         } else {
             keymap.set(target, Some(sc));
         }
@@ -107,12 +110,22 @@ impl TableColumns {
             let cur_w = 176.0;
             let def_w = 154.0;
             let cmd_w = (remain - cur_w - def_w).max(160.0);
-            Self { cmd_w, cur_w, def_w, act_w }
+            Self {
+                cmd_w,
+                cur_w,
+                def_w,
+                act_w,
+            }
         } else {
             let cur_w = (remain * 0.34).clamp(124.0, 165.0);
             let def_w = (remain * 0.26).clamp(88.0, 138.0);
             let cmd_w = (remain - cur_w - def_w).max(100.0);
-            Self { cmd_w, cur_w, def_w, act_w }
+            Self {
+                cmd_w,
+                cur_w,
+                def_w,
+                act_w,
+            }
         }
     }
 }
@@ -134,7 +147,11 @@ impl ShortcutsUiState {
 
     /// 供自测/截图验证展示未绑定、已修改、录制态或冲突条用辅助入口。
     pub(crate) fn debug_set_conflict(&mut self, target: Command, existing: Command, shortcut: Shortcut) {
-        self.conflict = Some(PendingConflict { target, existing, shortcut });
+        self.conflict = Some(PendingConflict {
+            target,
+            existing,
+            shortcut,
+        });
     }
 
     pub(crate) fn debug_set_capturing(&mut self, target: Option<Command>) {
@@ -161,7 +178,13 @@ impl ShortcutsUiState {
             let mut captured = false;
             for ev in &i.events {
                 if !captured
-                    && let Event::Key { pressed: true, key, physical_key, modifiers, .. } = ev
+                    && let Event::Key {
+                        pressed: true,
+                        key,
+                        physical_key,
+                        modifiers,
+                        ..
+                    } = ev
                 {
                     captured = apply_capture_key(
                         &mut self.capturing,
@@ -266,8 +289,7 @@ impl ShortcutsUiState {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        let (import_resp, export_resp) =
-                            dialog::segmented_secondary_pair(ui, "导入 JSON", "导出 JSON");
+                        let (import_resp, export_resp) = dialog::segmented_secondary_pair(ui, "导入 JSON", "导出 JSON");
                         if export_resp.clicked() {
                             match export_overrides_json(keymap) {
                                 Ok(json) => {
@@ -305,7 +327,11 @@ impl ShortcutsUiState {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
                     let tip_col = spec.muted_fg;
-                    ui.label(egui::RichText::new("点击键位后按下新组合键即可修改 ·").size(11.5).color(tip_col));
+                    ui.label(
+                        egui::RichText::new("点击键位后按下新组合键即可修改 ·")
+                            .size(11.5)
+                            .color(tip_col),
+                    );
                     dialog::keycap(ui, "Esc", 0.9, true);
                     ui.label(egui::RichText::new("取消录制 ·").size(11.5).color(tip_col));
                     dialog::keycap(ui, "Backspace", 0.9, true);
@@ -315,9 +341,11 @@ impl ShortcutsUiState {
                 });
 
                 // 3. 冲突提示条（带淡入动画、3px 左竖条、⚠ 图标、键帽展示、warn 主按钮覆盖）
-                let conf_fade = ui
-                    .ctx()
-                    .animate_bool_with_time(ui.make_persistent_id("shortcuts_conflict_fade"), self.conflict.is_some(), 0.14);
+                let conf_fade = ui.ctx().animate_bool_with_time(
+                    ui.make_persistent_id("shortcuts_conflict_fade"),
+                    self.conflict.is_some(),
+                    0.14,
+                );
                 if let Some(conf) = self.conflict {
                     ui.add_space(8.0);
                     self.render_conflict_banner(ui, keymap, conf, conf_fade);
@@ -336,28 +364,40 @@ impl ShortcutsUiState {
         let cy = inner.center().y;
         let font = FontId::proportional(11.5);
 
-        ui.painter()
-            .text(pos2(x_cmd, cy), egui::Align2::LEFT_CENTER, "命令", font.clone(), header_fg);
-        ui.painter()
-            .text(pos2(x_cur, cy), egui::Align2::LEFT_CENTER, "当前快捷键", font.clone(), header_fg);
-        ui.painter()
-            .text(pos2(x_def, cy), egui::Align2::LEFT_CENTER, "默认", font.clone(), header_fg);
+        ui.painter().text(
+            pos2(x_cmd, cy),
+            egui::Align2::LEFT_CENTER,
+            "命令",
+            font.clone(),
+            header_fg,
+        );
+        ui.painter().text(
+            pos2(x_cur, cy),
+            egui::Align2::LEFT_CENTER,
+            "当前快捷键",
+            font.clone(),
+            header_fg,
+        );
+        ui.painter().text(
+            pos2(x_def, cy),
+            egui::Align2::LEFT_CENTER,
+            "默认",
+            font.clone(),
+            header_fg,
+        );
         ui.painter()
             .text(pos2(x_act, cy), egui::Align2::CENTER_CENTER, "操作", font, header_fg);
 
         let ppp = ui.ctx().pixels_per_point().max(1.0);
         let line_y = theme::snap_line_coord(hdr_rect.bottom() - 0.5, 1.0, ppp);
-        ui.painter()
-            .hline(hdr_rect.left()..=hdr_rect.right(), line_y, Stroke::new(1.0, spec.border));
+        ui.painter().hline(
+            hdr_rect.left()..=hdr_rect.right(),
+            line_y,
+            Stroke::new(1.0, spec.border),
+        );
     }
 
-    fn render_conflict_banner(
-        &mut self,
-        ui: &mut egui::Ui,
-        keymap: &mut Keymap,
-        conf: PendingConflict,
-        opacity: f32,
-    ) {
+    fn render_conflict_banner(&mut self, ui: &mut egui::Ui, keymap: &mut Keymap, conf: PendingConflict, opacity: f32) {
         let spec = theme::current(ui.ctx());
         let warn = spec.semantic.warn;
         let op = opacity.clamp(0.05, 1.0);
@@ -365,7 +405,12 @@ impl ShortcutsUiState {
             .fill(warn.gamma_multiply(0.12 * op))
             .stroke(Stroke::new(1.0, warn.gamma_multiply(0.45 * op)))
             .corner_radius(6)
-            .inner_margin(Margin { left: 13, right: 10, top: 8, bottom: 8 })
+            .inner_margin(Margin {
+                left: 13,
+                right: 10,
+                top: 8,
+                bottom: 8,
+            })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
@@ -394,7 +439,10 @@ impl ShortcutsUiState {
 
         // 左侧 3px semantic.warn 竖条
         let r = resp.response.rect;
-        let bar = Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 3.0), pos2(r.left() + 4.0, r.bottom() - 3.0));
+        let bar = Rect::from_min_max(
+            pos2(r.left() + 1.0, r.top() + 3.0),
+            pos2(r.left() + 4.0, r.bottom() - 3.0),
+        );
         ui.painter().rect_filled(bar, 1.5, warn.gamma_multiply(op));
     }
 
@@ -417,7 +465,12 @@ impl ShortcutsUiState {
             total_matches += cmds.len();
 
             egui::Frame::new()
-                .inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 4 })
+                .inner_margin(Margin {
+                    left: 16,
+                    right: 16,
+                    top: 8,
+                    bottom: 4,
+                })
                 .show(ui, |ui| {
                     ui.set_width(inner_w);
                     // 分类组标题 + 右侧计数
@@ -458,7 +511,11 @@ impl ShortcutsUiState {
                     .layout(egui::Layout::top_down(Align::Center)),
             );
             empty_ui.add_space((empty_h * 0.36).max(24.0));
-            empty_ui.label(egui::RichText::new("没有找到匹配的命令").size(13.5).color(spec.muted_fg));
+            empty_ui.label(
+                egui::RichText::new("没有找到匹配的命令")
+                    .size(13.5)
+                    .color(spec.muted_fg),
+            );
             empty_ui.add_space(6.0);
             let link_resp = empty_ui.add(
                 egui::Label::new(
@@ -510,8 +567,14 @@ impl ShortcutsUiState {
             ui.painter().rect_filled(row_rect, 6.0, spec.dialog.row_hover_bg);
         }
 
-        let r_cmd = Rect::from_min_size(pos2(row_rect.left() + 8.0, row_rect.top()), vec2(cols.cmd_w - 14.0, row_h));
-        let r_cur = Rect::from_min_size(pos2(row_rect.left() + cols.cmd_w, row_rect.top()), vec2(cols.cur_w - 8.0, row_h));
+        let r_cmd = Rect::from_min_size(
+            pos2(row_rect.left() + 8.0, row_rect.top()),
+            vec2(cols.cmd_w - 14.0, row_h),
+        );
+        let r_cur = Rect::from_min_size(
+            pos2(row_rect.left() + cols.cmd_w, row_rect.top()),
+            vec2(cols.cur_w - 8.0, row_h),
+        );
         let r_def = Rect::from_min_size(
             pos2(row_rect.left() + cols.cmd_w + cols.cur_w, row_rect.top()),
             vec2(cols.def_w - 6.0, row_h),
@@ -528,11 +591,11 @@ impl ShortcutsUiState {
                 .layout(egui::Layout::left_to_right(Align::Center)),
         );
         cmd_ui.set_clip_rect(ui.clip_rect().intersect(r_cmd));
-        cmd_ui.label(
-            egui::RichText::new(cmd.label())
-                .size(13.0)
-                .color(if recording { spec.strong_fg } else { spec.text_fg }),
-        );
+        cmd_ui.label(egui::RichText::new(cmd.label()).size(13.0).color(if recording {
+            spec.strong_fg
+        } else {
+            spec.text_fg
+        }));
         if modified {
             cmd_ui.add_space(6.0);
             if r_cmd.width() >= 140.0 {
@@ -596,7 +659,11 @@ impl ShortcutsUiState {
 fn paint_warn_triangle_icon(ui: &mut egui::Ui, color: egui::Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
     let c = r.center();
-    let pts = vec![pos2(c.x, c.y - 6.2), pos2(c.x + 6.5, c.y + 5.2), pos2(c.x - 6.5, c.y + 5.2)];
+    let pts = vec![
+        pos2(c.x, c.y - 6.2),
+        pos2(c.x + 6.5, c.y + 5.2),
+        pos2(c.x - 6.5, c.y + 5.2),
+    ];
     ui.painter()
         .add(egui::epaint::PathShape::closed_line(pts, Stroke::new(1.5, color)));
     ui.painter()
@@ -622,7 +689,10 @@ mod tests {
         let noisy_json = serde_json::to_string_pretty(&raw).unwrap();
 
         let restored = import_overrides_json(&noisy_json).unwrap();
-        assert_eq!(restored.shortcut(Command::Save), Some(Shortcut::new(true, true, false, Key::F5)));
+        assert_eq!(
+            restored.shortcut(Command::Save),
+            Some(Shortcut::new(true, true, false, Key::F5))
+        );
         assert_eq!(restored.shortcut(Command::Find), None);
         assert_eq!(restored.shortcut(Command::Open), Command::Open.default_shortcut());
     }
@@ -634,8 +704,18 @@ mod tests {
         let mut conflict = None;
 
         // ImportHtml 尝试绑定 Save 的默认快捷键 Ctrl+S -> 产生冲突
-        let ctrl_s_mods = egui::Modifiers { ctrl: true, ..Default::default() };
-        assert!(apply_capture_key(&mut cap, &mut conflict, &mut km, Key::S, None, ctrl_s_mods));
+        let ctrl_s_mods = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        assert!(apply_capture_key(
+            &mut cap,
+            &mut conflict,
+            &mut km,
+            Key::S,
+            None,
+            ctrl_s_mods
+        ));
         assert!(cap.is_none());
         let conf = conflict.expect("Ctrl+S 应与 Save 冲突");
         assert_eq!(conf.existing, Command::Save);
@@ -668,7 +748,10 @@ mod tests {
     fn escape_priority_handles_recording_conflict_and_stacked_dialogs() {
         let ctx = egui::Context::default();
         let mut km = Keymap::default();
-        let mut state = ShortcutsUiState { open: true, ..Default::default() };
+        let mut state = ShortcutsUiState {
+            open: true,
+            ..Default::default()
+        };
         let mut settings_open = true;
 
         // 1. 录制中按 Esc：仅取消录制，不关闭冲突或弹窗
@@ -698,7 +781,13 @@ mod tests {
         });
         let mut out = ctx.run_ui(esc_raw(), |_ui| {
             let mut has_conf = state.has_conflict();
-            assert!(dialog::handle_dialogs_escape(&ctx, &mut settings_open, &mut state.open, &mut has_conf, false));
+            assert!(dialog::handle_dialogs_escape(
+                &ctx,
+                &mut settings_open,
+                &mut state.open,
+                &mut has_conf,
+                false
+            ));
             if !has_conf {
                 state.dismiss_conflict();
             }
@@ -711,7 +800,13 @@ mod tests {
         // 3. 双弹窗叠放时按 Esc：只关闭上层快捷键弹窗
         let mut out = ctx.run_ui(esc_raw(), |_ui| {
             let mut has_conf = state.has_conflict();
-            assert!(dialog::handle_dialogs_escape(&ctx, &mut settings_open, &mut state.open, &mut has_conf, false));
+            assert!(dialog::handle_dialogs_escape(
+                &ctx,
+                &mut settings_open,
+                &mut state.open,
+                &mut has_conf,
+                false
+            ));
         });
         out.textures_delta.clear();
         assert!(!state.open);
@@ -720,7 +815,13 @@ mod tests {
         // 4. 仅剩设置弹窗时按 Esc：关闭设置弹窗
         let mut out = ctx.run_ui(esc_raw(), |_ui| {
             let mut has_conf = false;
-            assert!(dialog::handle_dialogs_escape(&ctx, &mut settings_open, &mut state.open, &mut has_conf, false));
+            assert!(dialog::handle_dialogs_escape(
+                &ctx,
+                &mut settings_open,
+                &mut state.open,
+                &mut has_conf,
+                false
+            ));
         });
         out.textures_delta.clear();
         assert!(!settings_open);
@@ -733,7 +834,10 @@ mod tests {
             crate::fonts::setup(&ctx);
             crate::theme::apply(&ctx, theme::ThemeId::AtelierContrast);
             ctx.set_zoom_factor(zoom);
-            let mut state = ShortcutsUiState { open: true, ..Default::default() };
+            let mut state = ShortcutsUiState {
+                open: true,
+                ..Default::default()
+            };
             let mut km = Keymap::default();
             let mut err = None;
 
@@ -742,7 +846,10 @@ mod tests {
             let mut last_repaint_delay = Duration::ZERO;
             for _ in 0..25 {
                 let raw = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(1200.0 / zoom, 800.0 / zoom))),
+                    screen_rect: Some(Rect::from_min_size(
+                        pos2(0.0, 0.0),
+                        egui::vec2(1200.0 / zoom, 800.0 / zoom),
+                    )),
                     ..Default::default()
                 };
                 let mut out = ctx.run_ui(raw, |_ui| {
@@ -760,9 +867,18 @@ mod tests {
 
             let screen = ctx.content_rect();
             let r = rect.expect("shortcuts dialog should have area rect");
-            assert!(r.height() <= screen.height() * 0.82 + 2.0, "zoom={zoom} r={r:?} screen={screen:?}");
-            assert!(r.width() <= screen.width() + 1.0, "zoom={zoom} r={r:?} screen={screen:?}");
-            assert!(r.bottom() <= screen.bottom() + 1.0, "zoom={zoom} r={r:?} screen={screen:?}");
+            assert!(
+                r.height() <= screen.height() * 0.82 + 2.0,
+                "zoom={zoom} r={r:?} screen={screen:?}"
+            );
+            assert!(
+                r.width() <= screen.width() + 1.0,
+                "zoom={zoom} r={r:?} screen={screen:?}"
+            );
+            assert!(
+                r.bottom() <= screen.bottom() + 1.0,
+                "zoom={zoom} r={r:?} screen={screen:?}"
+            );
             assert!(
                 last_repaint_delay > Duration::from_secs(1),
                 "zoom={zoom} idle dialog should not request continuous repaint: {last_repaint_delay:?}"

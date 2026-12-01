@@ -108,7 +108,10 @@ impl MdApp {
                     self.open_theme_menu_once = true;
                 } else if id == "demo_shortcuts_states" {
                     // 演示已修改、未绑定、录制态与冲突提示条（仅截图自测触发）
-                    self.keymap.set(Command::NewTab, Some(crate::keymap::Shortcut::new(true, true, false, egui::Key::F5)));
+                    self.keymap.set(
+                        Command::NewTab,
+                        Some(crate::keymap::Shortcut::new(true, true, false, egui::Key::F5)),
+                    );
                     self.keymap.set(Command::CloseTab, None);
                     self.shortcuts_ui.debug_set_capturing(Some(Command::New));
                     self.shortcuts_ui.debug_set_conflict(
@@ -210,19 +213,18 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn format_bench_report(
-    mode: &str,
-    chars: usize,
-    lines: usize,
-    parse_ms: f32,
-    cpu: &[f64],
-    wall: &[f64],
-) -> String {
+fn format_bench_report(mode: &str, chars: usize, lines: usize, parse_ms: f32, cpu: &[f64], wall: &[f64]) -> String {
     let mut cpu_s = cpu.to_vec();
     let mut wall_s = wall.to_vec();
     cpu_s.sort_by(f64::total_cmp);
     wall_s.sort_by(f64::total_cmp);
-    let avg = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
+    let avg = |v: &[f64]| {
+        if v.is_empty() {
+            0.0
+        } else {
+            v.iter().sum::<f64>() / v.len() as f64
+        }
+    };
     format!(
         "THUNDERMD_BENCH={mode} chars={chars} lines={lines} samples={} parse_ms={parse_ms:.2}\ncpu_ms:  avg={:.2} p50={:.2} p95={:.2}\nwall_ms: avg={:.2} p50={:.2} p95={:.2}\n",
         cpu.len(),
@@ -294,7 +296,7 @@ mod tests {
     use crate::markdown::ParseOptions;
     use crate::preview::PreviewOptions;
     use crate::theme::ThemeId;
-    use eframe::egui::{pos2, vec2, FontId, Rect};
+    use eframe::egui::{FontId, Rect, pos2, vec2};
     use std::time::Duration;
 
     #[test]
@@ -340,7 +342,10 @@ mod tests {
         warm.textures_delta.clear();
 
         let th = crate::markdown::Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
-        let opts = ParseOptions { sup_sub: false, front_matter: true };
+        let opts = ParseOptions {
+            sup_sub: false,
+            front_matter: true,
+        };
 
         let t0 = Instant::now();
         for _ in 0..5 {

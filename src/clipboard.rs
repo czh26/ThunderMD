@@ -49,22 +49,14 @@ pub fn extract_cf_html_fragment(raw: &str) -> &str {
 fn parse_cf_offset(head: &str, key: &str) -> Option<usize> {
     let pos = head.find(key)? + key.len();
     let digits: String = head[pos..].chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        None
-    } else {
-        digits.parse().ok()
-    }
+    if digits.is_empty() { None } else { digits.parse().ok() }
 }
 
 pub fn get_html() -> Option<String> {
     let mut cb = arboard::Clipboard::new().ok()?;
     let raw = cb.get().html().ok()?;
     let frag = extract_cf_html_fragment(&raw).trim();
-    if frag.is_empty() {
-        None
-    } else {
-        Some(frag.to_string())
-    }
+    if frag.is_empty() { None } else { Some(frag.to_string()) }
 }
 
 pub fn get_text() -> Option<String> {
@@ -75,7 +67,8 @@ pub fn get_text() -> Option<String> {
 
 pub fn set_text(text: &str) -> Result<(), String> {
     let mut cb = arboard::Clipboard::new().map_err(|e| format!("打开剪贴板失败：{e}"))?;
-    cb.set_text(text.to_string()).map_err(|e| format!("写入剪贴板失败：{e}"))
+    cb.set_text(text.to_string())
+        .map_err(|e| format!("写入剪贴板失败：{e}"))
 }
 
 pub fn set_html(html: &str, alt_text: &str) -> Result<(), String> {
@@ -126,7 +119,13 @@ pub fn prepare_rgba_image(
     } else {
         crate::assets::percent_encode_md_url(&full_path.to_string_lossy().replace('\\', "/"))
     };
-    Ok(PendingPasteImage { width: w, height: h, rgba, full_path, md_url })
+    Ok(PendingPasteImage {
+        width: w,
+        height: h,
+        rgba,
+        full_path,
+        md_url,
+    })
 }
 
 /// 在后台线程将待写入图片编码为 PNG 并原子写盘。
@@ -139,8 +138,7 @@ pub fn write_pending_rgba_image(pending: PendingPasteImage) -> Result<PathBuf, S
     let mut png_bytes = Vec::new();
     img.write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
         .map_err(|e| format!("编码粘贴图片失败：{e}"))?;
-    crate::file_io::atomic_write(&pending.full_path, &png_bytes)
-        .map_err(|e| format!("保存粘贴图片失败：{e}"))?;
+    crate::file_io::atomic_write(&pending.full_path, &png_bytes).map_err(|e| format!("保存粘贴图片失败：{e}"))?;
     Ok(pending.full_path)
 }
 
@@ -270,7 +268,10 @@ mod tests {
         std::fs::write(&txt_path, b"hello").unwrap();
 
         // 1. 仅有非媒体文件时返回 None
-        assert_eq!(stage_clipboard_files(std::slice::from_ref(&txt_path), Some(&doc_dir), &temp_dir), None);
+        assert_eq!(
+            stage_clipboard_files(std::slice::from_ref(&txt_path), Some(&doc_dir), &temp_dir),
+            None
+        );
 
         // 2. 已保存文档：复制原 GIF 与 PNG 到 assets/，忽略文本文件，保留原始字节
         let md_saved = stage_clipboard_files(
@@ -280,7 +281,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(md_saved, "![anim](assets/anim.gif)\n![icon](assets/icon.png)");
-        assert_eq!(std::fs::read(doc_dir.join("assets").join("anim.gif")).unwrap(), gif_bytes);
+        assert_eq!(
+            std::fs::read(doc_dir.join("assets").join("anim.gif")).unwrap(),
+            gif_bytes
+        );
 
         // 3. 未保存文档：复制原 GIF 到 temp_dir，保留原始字节
         let md_unsaved = stage_clipboard_files(&[gif_path], None, &temp_dir).unwrap();

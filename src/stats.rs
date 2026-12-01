@@ -217,7 +217,9 @@ pub fn compute_stats(text: &str, opts: StatsOptions) -> DetailedStats {
                         counter.finish_token();
                         continue;
                     }
-                    Some((open_c, open_n)) if open_c == fc && fence_len >= open_n && trimmed[fence_len..].trim().is_empty() => {
+                    Some((open_c, open_n))
+                        if open_c == fc && fence_len >= open_n && trimmed[fence_len..].trim().is_empty() =>
+                    {
                         in_fence = None;
                         if !opts.exclude_code {
                             counter.feed(line);
@@ -344,7 +346,11 @@ impl StatsCache {
             self.sel = None;
             return;
         };
-        if self.sel_key.as_ref().is_some_and(|(v, r, o)| *v == version && *r == range && *o == opts) {
+        if self
+            .sel_key
+            .as_ref()
+            .is_some_and(|(v, r, o)| *v == version && *r == range && *o == opts)
+        {
             return;
         }
         let s = compute_stats(&text[range.clone()], opts);
@@ -368,20 +374,39 @@ mod tests {
 
     #[test]
     fn mixed_cjk_english_code_and_syntax_options() {
-        let md = "---\ntitle: demo\n---\n# 标题 Hello\n\n这是 **中文** and `inline` words。\n\n```rust\nfn main() {}\n```\n";
-        let with_code = compute_stats(md, StatsOptions { exclude_code: false, exclude_syntax: true });
+        let md =
+            "---\ntitle: demo\n---\n# 标题 Hello\n\n这是 **中文** and `inline` words。\n\n```rust\nfn main() {}\n```\n";
+        let with_code = compute_stats(
+            md,
+            StatsOptions {
+                exclude_code: false,
+                exclude_syntax: true,
+            },
+        );
         assert_eq!(with_code.cjk_chars, 6); // 标 题 这 是 中 文
         assert_eq!(with_code.en_words, 6); // Hello and inline words fn main
         assert_eq!(with_code.words, 12);
         assert_eq!(with_code.paragraphs, 3);
 
-        let no_code = compute_stats(md, StatsOptions { exclude_code: true, exclude_syntax: true });
+        let no_code = compute_stats(
+            md,
+            StatsOptions {
+                exclude_code: true,
+                exclude_syntax: true,
+            },
+        );
         assert_eq!(no_code.cjk_chars, 6);
         assert_eq!(no_code.en_words, 3); // Hello and words
         assert_eq!(no_code.words, 9);
         assert_eq!(no_code.paragraphs, 2);
 
-        let raw_syntax = compute_stats(md, StatsOptions { exclude_code: true, exclude_syntax: false });
+        let raw_syntax = compute_stats(
+            md,
+            StatsOptions {
+                exclude_code: true,
+                exclude_syntax: false,
+            },
+        );
         assert!(raw_syntax.chars_no_spaces > no_code.chars_no_spaces);
     }
 

@@ -238,12 +238,9 @@ impl Command {
             | Self::FontSmaller
             | Self::FontReset => "视图与字号",
             Self::ToggleSidebar | Self::SidebarFiles | Self::SidebarArticles | Self::SidebarOutline => "侧边栏",
-            Self::ToggleDayNight
-            | Self::Theme01
-            | Self::Theme02
-            | Self::Theme03
-            | Self::Theme04
-            | Self::Theme05 => "外观与主题",
+            Self::ToggleDayNight | Self::Theme01 | Self::Theme02 | Self::Theme03 | Self::Theme04 | Self::Theme05 => {
+                "外观与主题"
+            }
             Self::OpenShortcuts | Self::OpenSettings | Self::SetDefaultEditor => "设置",
             Self::OpenWelcome | Self::OpenManual => "帮助",
         }

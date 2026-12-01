@@ -4,12 +4,12 @@
 //! - 链接 / 脚注 / 目录可点击，任务列表复选框可直接勾选（会回写源码）
 
 use crate::html_inline::MediaKind;
-use crate::markdown::{self, bold_family, Block, Chunk, Doc, Inline, Rich, Target, Theme};
+use crate::markdown::{self, Block, Chunk, Doc, Inline, Rich, Target, Theme, bold_family};
 use crate::media::{self, MediaCard};
 use crate::theme::{self, ThemeId};
 use eframe::egui::{
-    self, pos2, text::CCursor, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Rect, RichText,
-    Sense, Stroke, StrokeKind, UiBuilder,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Rect, RichText, Sense, Stroke, StrokeKind,
+    UiBuilder, pos2, text::CCursor, vec2,
 };
 use pulldown_cmark::{Alignment, BlockQuoteKind};
 use std::collections::hash_map::DefaultHasher;
@@ -83,7 +83,14 @@ fn hash_inline(inl: &Inline, h: &mut DefaultHasher) {
                 0u8.hash(h);
                 hash_layout_job(&rich.job, h);
             }
-            Chunk::Image { url, alt, title, width, height, link } => {
+            Chunk::Image {
+                url,
+                alt,
+                title,
+                width,
+                height,
+                link,
+            } => {
                 1u8.hash(h);
                 url.hash(h);
                 alt.hash(h);
@@ -195,7 +202,12 @@ fn hash_block_inner(block: &Block, doc: &Doc, h: &mut DefaultHasher) {
                 hd.anchor.hash(h);
             }
         }
-        Block::Details { id, summary, default_open, blocks } => {
+        Block::Details {
+            id,
+            summary,
+            default_open,
+            blocks,
+        } => {
             9u8.hash(h);
             id.hash(h);
             summary.hash(h);
@@ -292,7 +304,9 @@ impl Rcx<'_> {
                 } else if self.allow_local_open {
                     let path_part = u.split('#').next().unwrap_or("");
                     let p = resolve_path(&markdown::percent_decode(path_part), self.base_dir);
-                    let is_md = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+                    let is_md = p
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
                     if is_md {
                         self.actions.open_file = Some(p);
                     } else {
@@ -380,7 +394,12 @@ impl PreviewState {
             .show_viewport(ui, |ui, viewport| {
                 let origin = ui.max_rect().top();
                 egui::Frame::new()
-                    .inner_margin(egui::Margin { left: 22, right: 22, top: 12, bottom: 54 })
+                    .inner_margin(egui::Margin {
+                        left: 22,
+                        right: 22,
+                        top: 12,
+                        bottom: 54,
+                    })
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                         let avail_w = ui.available_width();
@@ -471,7 +490,10 @@ impl PreviewState {
                                         first_visible = Some(i);
                                     }
                                     if *scroll_to_block == Some(i) {
-                                        let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), start..=end.max(start + 1.0));
+                                        let rect = Rect::from_x_y_ranges(
+                                            ui.max_rect().x_range(),
+                                            start..=end.max(start + 1.0),
+                                        );
                                         ui.scroll_to_rect(rect, Some(Align::TOP));
                                         *scroll_to_block = None;
                                     }
@@ -568,7 +590,8 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
             if *level <= 2 {
                 ui.add_space(5.0);
                 let full = ui.available_rect_before_wrap();
-                ui.painter().hline(full.x_range(), full.top(), Stroke::new(1.0, th.border));
+                ui.painter()
+                    .hline(full.x_range(), full.top(), Stroke::new(1.0, th.border));
                 ui.add_space(3.0);
             }
             rcx.check_scroll(ui, anchor, r);
@@ -594,7 +617,11 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
                 }
                 None => (th.border, th.border, None),
             };
-            let fill = if kind.is_some() { th.callout_bg } else { Color32::TRANSPARENT };
+            let fill = if kind.is_some() {
+                th.callout_bg
+            } else {
+                Color32::TRANSPARENT
+            };
             let stroke = if kind.is_some() && matches!(th.theme_id, ThemeId::CarbonGold | ThemeId::TitaniumGlass) {
                 Stroke::new(1.0, th.border)
             } else {
@@ -604,7 +631,12 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
                 .fill(fill)
                 .stroke(stroke)
                 .corner_radius(if kind.is_some() { 8 } else { 0 })
-                .inner_margin(egui::Margin { left: 16, right: 12, top: 8, bottom: 8 })
+                .inner_margin(egui::Margin {
+                    left: 16,
+                    right: 12,
+                    top: 8,
+                    bottom: 8,
+                })
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if let Some((icon, name)) = title {
@@ -620,18 +652,27 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
                 .response;
             let r = resp.rect;
             let bar_rad = if kind.is_some() {
-                CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 }
+                CornerRadius {
+                    nw: 8,
+                    sw: 8,
+                    ne: 0,
+                    se: 0,
+                }
             } else {
                 CornerRadius::same(2)
             };
-            ui.painter()
-                .rect_filled(Rect::from_min_max(r.left_top(), pos2(r.left() + 4.0, r.bottom())), bar_rad, bar);
+            ui.painter().rect_filled(
+                Rect::from_min_max(r.left_top(), pos2(r.left() + 4.0, r.bottom())),
+                bar_rad,
+                bar,
+            );
         }
         Block::List { start, items } => render_list(ui, *start, items, rcx),
         Block::Rule => {
             ui.add_space(size * 0.3);
             let full = ui.available_rect_before_wrap();
-            ui.painter().hline(full.x_range(), full.top(), Stroke::new(2.0, th.border));
+            ui.painter()
+                .hline(full.x_range(), full.top(), Stroke::new(2.0, th.border));
             ui.add_space(size * 0.3 + 2.0);
         }
         Block::Table { aligns, head, rows } => render_table(ui, aligns, head, rows, rcx),
@@ -651,7 +692,12 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
                 });
         }
         Block::Toc => render_toc(ui, rcx),
-        Block::Details { id, summary, default_open, blocks } => {
+        Block::Details {
+            id,
+            summary,
+            default_open,
+            blocks,
+        } => {
             render_details(ui, *id, summary, *default_open, blocks, rcx);
         }
         Block::Aligned { align, blocks } => {
@@ -669,20 +715,16 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
     }
 }
 
-fn render_details(
-    ui: &mut egui::Ui,
-    id: usize,
-    summary: &str,
-    default_open: bool,
-    blocks: &[Block],
-    rcx: &mut Rcx,
-) {
+fn render_details(ui: &mut egui::Ui, id: usize, summary: &str, default_open: bool, blocks: &[Block], rcx: &mut Rcx) {
     let th = rcx.th;
     let size = th.size;
     let state_id = egui::Id::unique(("details", rcx.doc_uid, id, default_open));
-    let mut state =
-        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, default_open);
-    let summary_text = if summary.trim().is_empty() { "详细信息" } else { summary.trim() };
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, default_open);
+    let summary_text = if summary.trim().is_empty() {
+        "详细信息"
+    } else {
+        summary.trim()
+    };
 
     egui::Frame::new()
         .fill(th.panel_bg.gamma_multiply(0.55))
@@ -697,7 +739,11 @@ fn render_details(
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(arrow).size(size * 0.95).color(th.weak));
                     ui.add_space(4.0);
-                    ui.label(RichText::new(summary_text).font(FontId::new(size, bold_family())).color(th.heading));
+                    ui.label(
+                        RichText::new(summary_text)
+                            .font(FontId::new(size, bold_family()))
+                            .color(th.heading),
+                    );
                 })
                 .response
                 .interact(Sense::click());
@@ -711,7 +757,11 @@ fn render_details(
             if state.is_open() && !blocks.is_empty() {
                 ui.add_space(size * 0.45);
                 let full = ui.available_rect_before_wrap();
-                ui.painter().hline(full.x_range(), full.top(), Stroke::new(1.0, th.border.gamma_multiply(0.6)));
+                ui.painter().hline(
+                    full.x_range(),
+                    full.top(),
+                    Stroke::new(1.0, th.border.gamma_multiply(0.6)),
+                );
                 ui.add_space(size * 0.45);
                 render_blocks(ui, blocks, rcx);
             }
@@ -789,7 +839,12 @@ fn render_code(
         .fill(th.code_bg)
         .stroke(Stroke::new(1.0, th.code_border))
         .corner_radius(8)
-        .inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 12 })
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 14,
+            top: 12,
+            bottom: 12,
+        })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let show_code_scroll = |ui: &mut egui::Ui| {
@@ -892,7 +947,11 @@ fn render_list(ui: &mut egui::Ui, start: Option<u64>, items: &[markdown::Item], 
         }
         ui.horizontal_top(|ui| {
             let line_h = th.line_height();
-            let sense = if item.task.is_some() && rcx.allow_local_open { Sense::click() } else { Sense::hover() };
+            let sense = if item.task.is_some() && rcx.allow_local_open {
+                Sense::click()
+            } else {
+                Sense::hover()
+            };
             let (rect, resp) = ui.allocate_exact_size(vec2(marker_w, line_h), sense);
             let painter = ui.painter().clone();
             let cy = rect.center().y;
@@ -902,9 +961,16 @@ fn render_list(ui: &mut egui::Ui, start: Option<u64>, items: &[markdown::Item], 
                     if checked {
                         painter.rect_filled(bx, 3, th.accent);
                         let p = |x: f32, y: f32| pos2(bx.left() + bx.width() * x, bx.top() + bx.height() * y);
-                        painter.line(vec![p(0.22, 0.52), p(0.42, 0.72), p(0.78, 0.30)], Stroke::new(2.0, th.on_accent));
+                        painter.line(
+                            vec![p(0.22, 0.52), p(0.42, 0.72), p(0.78, 0.30)],
+                            Stroke::new(2.0, th.on_accent),
+                        );
                     } else {
-                        let stroke = if resp.hovered() && rcx.allow_local_open { th.accent } else { th.weak };
+                        let stroke = if resp.hovered() && rcx.allow_local_open {
+                            th.accent
+                        } else {
+                            th.weak
+                        };
                         painter.rect_stroke(bx, 3, Stroke::new(1.5, stroke), StrokeKind::Inside);
                     }
                     if rcx.allow_local_open {
@@ -966,11 +1032,20 @@ fn show_galley(ui: &mut egui::Ui, galley: Arc<Galley>, rich: &Rich, rcx: &mut Rc
         let rel = pos - resp.rect.min;
         let c = galley.cursor_from_pos(rel);
         let here = galley.pos_from_cursor(c);
-        let idx = if rel.x < here.min.x { c.index.0.saturating_sub(1) } else { c.index.0 };
+        let idx = if rel.x < here.min.x {
+            c.index.0.saturating_sub(1)
+        } else {
+            c.index.0
+        };
         let a = galley.pos_from_cursor(CCursor::new(idx));
         let b = galley.pos_from_cursor(CCursor::new(idx + 1));
-        let right = if (b.min.y - a.min.y).abs() < 1.0 && b.min.x > a.min.x { b.min.x } else { a.min.x + rcx.th.size };
-        let over_char = rel.x >= a.min.x - 1.0 && rel.x <= right + 1.0 && rel.y >= a.min.y - 2.0 && rel.y <= a.max.y + 2.0;
+        let right = if (b.min.y - a.min.y).abs() < 1.0 && b.min.x > a.min.x {
+            b.min.x
+        } else {
+            a.min.x + rcx.th.size
+        };
+        let over_char =
+            rel.x >= a.min.x - 1.0 && rel.x <= right + 1.0 && rel.y >= a.min.y - 2.0 && rel.y <= a.max.y + 2.0;
         if over_char && let Some(ls) = rich.links.iter().find(|l| l.range.contains(&idx)) {
             let can_follow = match &ls.target {
                 Target::Anchor(_) => true,
@@ -1017,7 +1092,14 @@ struct ImageRef<'a> {
 }
 
 fn render_image(ui: &mut egui::Ui, im: ImageRef<'_>, rcx: &mut Rcx) -> Rect {
-    let ImageRef { url, alt, title, width, height, link } = im;
+    let ImageRef {
+        url,
+        alt,
+        title,
+        width,
+        height,
+        link,
+    } = im;
     let mut local_fallback = false;
     let (uri, is_pending) = if url.starts_with("bytes://") {
         if url.starts_with("bytes://thundermd/") {
@@ -1062,7 +1144,8 @@ fn render_image(ui: &mut egui::Ui, im: ImageRef<'_>, rcx: &mut Rcx) -> Rect {
     img = match (width, height) {
         (Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
             let scale = (avail / w).min(1.0);
-            img.fit_to_exact_size(vec2(w * scale, h * scale)).maintain_aspect_ratio(false)
+            img.fit_to_exact_size(vec2(w * scale, h * scale))
+                .maintain_aspect_ratio(false)
         }
         (Some(w), None) if w > 0.0 => {
             let w = w.min(avail);
@@ -1117,7 +1200,14 @@ fn render_inline(ui: &mut egui::Ui, inl: &Inline, rcx: &mut Rcx) -> Rect {
         }
         let r = match chunk {
             Chunk::Text(rich) => render_rich(ui, rich, rcx),
-            Chunk::Image { url, alt, title, width, height, link } => render_image(
+            Chunk::Image {
+                url,
+                alt,
+                title,
+                width,
+                height,
+                link,
+            } => render_image(
                 ui,
                 ImageRef {
                     url,
@@ -1147,7 +1237,10 @@ fn render_inline(ui: &mut egui::Ui, inl: &Inline, rcx: &mut Rcx) -> Rect {
 fn render_table(ui: &mut egui::Ui, aligns: &[Alignment], head: &[Inline], rows: &[Vec<Inline>], rcx: &mut Rcx) {
     let th = rcx.th;
     let pad = vec2(12.0, 6.0);
-    let ncols = aligns.len().max(head.len()).max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    let ncols = aligns
+        .len()
+        .max(head.len())
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
     if ncols == 0 {
         return;
     }
@@ -1192,7 +1285,12 @@ fn render_table(ui: &mut egui::Ui, aligns: &[Alignment], head: &[Inline], rows: 
             .show(ui, |ui| {
                 let mut table_rect = Rect::NOTHING;
                 for (ri, row) in galleys.iter().enumerate() {
-                    let row_h = row.iter().flatten().map(|(g, _)| g.size().y).fold(th.line_height(), f32::max) + pad.y * 2.0;
+                    let row_h = row
+                        .iter()
+                        .flatten()
+                        .map(|(g, _)| g.size().y)
+                        .fold(th.line_height(), f32::max)
+                        + pad.y * 2.0;
                     let (row_rect, _) = ui.allocate_exact_size(vec2(total_w, row_h), Sense::hover());
                     table_rect = table_rect.union(row_rect);
                     if ri == 0 {
@@ -1213,13 +1311,16 @@ fn render_table(ui: &mut egui::Ui, aligns: &[Alignment], head: &[Inline], rows: 
                                 _ => 0.0,
                             };
                             let pos = pos2(x + pad.x + off, row_rect.top() + pad.y);
-                            let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos, g.size() + vec2(1.0, 1.0))));
+                            let mut child = ui.new_child(
+                                UiBuilder::new().max_rect(Rect::from_min_size(pos, g.size() + vec2(1.0, 1.0))),
+                            );
                             show_galley(&mut child, g.clone(), rich, rcx);
                         }
                         x += cw;
                     }
                     if ri > 0 {
-                        ui.painter().hline(row_rect.x_range(), row_rect.top(), Stroke::new(1.0, th.border));
+                        ui.painter()
+                            .hline(row_rect.x_range(), row_rect.top(), Stroke::new(1.0, th.border));
                     }
                     for cell in all[ri] {
                         for a in &cell.anchors {
@@ -1227,7 +1328,8 @@ fn render_table(ui: &mut egui::Ui, aligns: &[Alignment], head: &[Inline], rows: 
                         }
                     }
                 }
-                ui.painter().rect_stroke(table_rect, 4, Stroke::new(1.0, th.border), StrokeKind::Inside);
+                ui.painter()
+                    .rect_stroke(table_rect, 4, Stroke::new(1.0, th.border), StrokeKind::Inside);
             });
     });
 }
@@ -1243,7 +1345,11 @@ fn render_toc(ui: &mut egui::Ui, rcx: &mut Rcx) {
         .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("目录").font(FontId::new(size * 1.05, bold_family())).color(th.heading));
+            ui.label(
+                RichText::new("目录")
+                    .font(FontId::new(size * 1.05, bold_family()))
+                    .color(th.heading),
+            );
             ui.add_space(6.0);
             if headings.is_empty() {
                 ui.label(RichText::new("（文档中还没有标题）").color(th.weak));
@@ -1278,7 +1384,8 @@ fn render_footnotes(ui: &mut egui::Ui, rcx: &mut Rcx) {
     let size = th.size;
     ui.add_space(size * 2.0);
     let full = ui.available_rect_before_wrap();
-    ui.painter().hline(full.x_range(), full.top(), Stroke::new(1.0, th.border));
+    ui.painter()
+        .hline(full.x_range(), full.top(), Stroke::new(1.0, th.border));
     ui.add_space(size * 0.6);
     ui.label(RichText::new("脚注").size(size * 0.85).color(th.weak));
     ui.add_space(size * 0.4);
@@ -1346,10 +1453,8 @@ mod tests {
         rects
             .into_iter()
             .filter_map(|(clip, r)| {
-                let is_h_handle = r.rect.width() >= 20.0
-                    && r.rect.height() >= 1.5
-                    && r.rect.height() <= 8.0
-                    && r.fill.a() > 0;
+                let is_h_handle =
+                    r.rect.width() >= 20.0 && r.rect.height() >= 1.5 && r.rect.height() <= 8.0 && r.fill.a() > 0;
                 (is_h_handle && clip.is_positive() && clip.intersect(r.rect).is_positive()).then_some(r.rect)
             })
             .collect()
@@ -1370,7 +1475,9 @@ mod tests {
         // 在 +600px 预渲染区及更下方分别放置超宽表格与超宽代码块
         body.push_str("| 列1 very_long_header_alpha | 列2 very_long_header_beta | 列3 very_long_header_gamma |\n|---|---|---|\n| aaa | bbb | ccc |\n\n");
         for i in 18..34 {
-            body.push_str(&format!("这是第 {i} 段间隔正文，确保下一处超宽内容远在视口底部之外。\n\n"));
+            body.push_str(&format!(
+                "这是第 {i} 段间隔正文，确保下一处超宽内容远在视口底部之外。\n\n"
+            ));
         }
         body.push_str(
             "| 远端列1 super_wide_column_alpha | 远端列2 super_wide_column_beta | 远端列3 super_wide_column_gamma |\n|---|---|---|\n| 111 | 222 | 333 |\n\n\
@@ -1378,7 +1485,10 @@ mod tests {
         );
 
         let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
-        let opts = ParseOptions { sup_sub: false, front_matter: false };
+        let opts = ParseOptions {
+            sup_sub: false,
+            front_matter: false,
+        };
         let parsed1 = markdown::parse(&body, &th, &opts);
         let mut edited = body;
         let first_para_end = edited.find("\n\n").unwrap();
@@ -1435,7 +1545,10 @@ mod tests {
                     ```\n\n\
                     底部普通段落。\n";
         let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
-        let opts = ParseOptions { sup_sub: false, front_matter: false };
+        let opts = ParseOptions {
+            sup_sub: false,
+            front_matter: false,
+        };
         let parsed1 = markdown::parse(base, &th, &opts);
         let edited = format!("{base}p");
         let parsed2 = markdown::parse(&edited, &th, &opts);
@@ -1483,7 +1596,10 @@ mod tests {
 
         // 第 1 帧：确认可见的宽表格与宽代码块正常绘制横向滚动条滑块
         let (handles1, cell1, code1) = run(&mut preview, &parsed1, 1, Vec::new());
-        assert!(handles1.len() >= 2, "expected visible horizontal scroll handles for table & code, got {handles1:?}");
+        assert!(
+            handles1.len() >= 2,
+            "expected visible horizontal scroll handles for table & code, got {handles1:?}"
+        );
 
         let wheel_left = |pos: egui::Pos2| {
             vec![
@@ -1505,8 +1621,14 @@ mod tests {
             let _ = run(&mut preview, &parsed1, 1, Vec::new());
         }
         let (_, cell_scrolled, code_scrolled) = run(&mut preview, &parsed1, 1, Vec::new());
-        assert!(cell_scrolled.x < cell1.x - 5.0, "table did not scroll horizontally: {cell1:?} -> {cell_scrolled:?}");
-        assert!(code_scrolled.x < code1.x - 5.0, "code block did not scroll horizontally: {code1:?} -> {code_scrolled:?}");
+        assert!(
+            cell_scrolled.x < cell1.x - 5.0,
+            "table did not scroll horizontally: {cell1:?} -> {cell_scrolled:?}"
+        );
+        assert!(
+            code_scrolled.x < code1.x - 5.0,
+            "code block did not scroll horizontally: {code1:?} -> {code_scrolled:?}"
+        );
 
         // 文档编辑后重新解析（Doc 处于全新堆地址、doc_key=2），横向滚动位置必须保持不重置
         let (handles_after, cell_after, code_after) = run(&mut preview, &parsed2, 2, Vec::new());
@@ -1534,7 +1656,10 @@ mod tests {
         body.push_str("- [ ] 末尾任务项\n");
 
         let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
-        let opts = ParseOptions { sup_sub: false, front_matter: false };
+        let opts = ParseOptions {
+            sup_sub: false,
+            front_matter: false,
+        };
         let parsed1 = markdown::parse(&body, &th, &opts);
         let edited = body.replacen("首段正文", "首段正文已改", 1);
         let parsed2 = markdown::parse(&edited, &th, &opts);
@@ -1610,7 +1735,10 @@ mod tests {
 
         let md = "![截图](assets/shot.png)\n";
         let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
-        let opts = ParseOptions { sup_sub: false, front_matter: false };
+        let opts = ParseOptions {
+            sup_sub: false,
+            front_matter: false,
+        };
         let parsed = markdown::parse(md, &th, &opts);
         let mut preview = PreviewState::default();
 

@@ -1,8 +1,9 @@
 //! ThunderMD「速度与闪电」主题内核：统一空间骨架常量、5 套定稿主题色板与 egui Visuals 缓存。
 
 use eframe::egui::{
-    self, pos2, vec2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shadow, Spacing, Stroke, Style, Visuals,
+    self, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shadow, Spacing, Stroke, Style, Visuals, pos2,
     style::{HandleShape, ScrollStyle, Selection, TextCursorStyle, WidgetVisuals, Widgets},
+    vec2,
 };
 use egui_extras::syntax_highlighting::{CodeTheme, TokenType};
 use pulldown_cmark::BlockQuoteKind;
@@ -287,7 +288,11 @@ const fn alpha(c: Color32, a: u8) -> Color32 {
 }
 
 const fn hex(rgb: u32) -> Color32 {
-    Color32::from_rgb(((rgb >> 16) & 0xff) as u8, ((rgb >> 8) & 0xff) as u8, (rgb & 0xff) as u8)
+    Color32::from_rgb(
+        ((rgb >> 16) & 0xff) as u8,
+        ((rgb >> 8) & 0xff) as u8,
+        (rgb & 0xff) as u8,
+    )
 }
 
 const fn stroke(width: f32, color: Color32) -> Stroke {
@@ -443,7 +448,10 @@ impl<'de> serde::de::Visitor<'de> for ThemeIdVisitor {
     }
 
     fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
-        Ok(u64::try_from(v).ok().and_then(ThemeId::from_number).unwrap_or(self.fallback))
+        Ok(u64::try_from(v)
+            .ok()
+            .and_then(ThemeId::from_number)
+            .unwrap_or(self.fallback))
     }
 
     fn visit_unit<E>(self) -> Result<Self::Value, E> {
@@ -468,7 +476,9 @@ impl<'de> Deserialize<'de> for ThemeId {
         D: Deserializer<'de>,
     {
         Ok(deserializer
-            .deserialize_any(ThemeIdVisitor { fallback: ThemeId::ZenHorizon })
+            .deserialize_any(ThemeIdVisitor {
+                fallback: ThemeId::ZenHorizon,
+            })
             .unwrap_or(ThemeId::ZenHorizon))
     }
 }
@@ -479,7 +489,9 @@ where
     D: Deserializer<'de>,
 {
     Ok(deserializer
-        .deserialize_any(ThemeIdVisitor { fallback: ThemeId::CarbonGold })
+        .deserialize_any(ThemeIdVisitor {
+            fallback: ThemeId::CarbonGold,
+        })
         .unwrap_or(ThemeId::CarbonGold))
 }
 
@@ -498,7 +510,10 @@ pub enum TopBarBottomLine {
     /// 隐藏底边分割线（01 无界疾风）
     None,
     /// 1px 实线（03 右侧 / 04 / 05；03 左侧同步使用侧栏内分割线）
-    Solid { color: Color32, left_override: Option<Color32> },
+    Solid {
+        color: Color32,
+        left_override: Option<Color32>,
+    },
     /// 1.5px 水平渐变速度线（02：#DC2626 -> #FACC15）
     Gradient { left: Color32, right: Color32, width: f32 },
 }
@@ -878,7 +893,12 @@ const ZEN_HORIZON: ThemeSpec = {
     let disabled_fg = mix(canvas, muted, 50, 100);
     let border = hex(0xEAE5DA);
     let strong_fg = hex(0x110F0E);
-    let soft_shadow = Shadow { offset: [0, 2], blur: 8, spread: 0, color: alpha(hex(0x1C1917), 18) };
+    let soft_shadow = Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: alpha(hex(0x1C1917), 18),
+    };
     let alerts = AlertColors {
         note: hex(0x0284C7),
         tip: accent, // 与 01 效果图 TIP 提示块珊瑚橙左条保持一致
@@ -912,7 +932,12 @@ const ZEN_HORIZON: ThemeSpec = {
         selection_bg,
         selection_fg: text,
         cursor_color: accent,
-        window_shadow: Shadow { offset: [0, 8], blur: 20, spread: 0, color: alpha(hex(0x1C1917), 24) },
+        window_shadow: Shadow {
+            offset: [0, 8],
+            blur: 20,
+            spread: 0,
+            color: alpha(hex(0x1C1917), 24),
+        },
         popup_shadow: soft_shadow,
         badge: BadgeStyle::ChiseledBolt,
         top_bar_bottom_line: TopBarBottomLine::None,
@@ -955,7 +980,10 @@ const ZEN_HORIZON: ThemeSpec = {
             close_icon_active: on_accent,
             window_border: mix(border, text, 14, 100),
         },
-        divider: DividerStyle::Dotted { color: split_dot, step: 2.0 },
+        divider: DividerStyle::Dotted {
+            color: split_dot,
+            step: 2.0,
+        },
         status_bar: StatusBarStyle::FloatingPill {
             bar_bg: canvas,
             top_border: None,
@@ -1112,7 +1140,7 @@ const SCARLET_STREAK: ThemeSpec = {
     let text = hex(0x18181B);
     let muted = hex(0x64748B);
     let accent = hex(0xDC2626); // 闪电侠绯红
-    let gold = hex(0xFACC15);   // 神速力金
+    let gold = hex(0xFACC15); // 神速力金
     let on_accent = hex(0xFFFFFF);
 
     // 派生色推导（白底绯红主题）：
@@ -1122,7 +1150,12 @@ const SCARLET_STREAK: ThemeSpec = {
     let active_bg = mix(canvas, accent, 14, 100);
     let selection_bg = mix(canvas, accent, 16, 100);
     let disabled_fg = mix(canvas, muted, 50, 100);
-    let soft_shadow = Shadow { offset: [0, 2], blur: 8, spread: 0, color: alpha(hex(0x7F1D1D), 24) };
+    let soft_shadow = Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: alpha(hex(0x7F1D1D), 24),
+    };
     let alerts = AlertColors {
         note: hex(0x0284C7),
         tip: accent, // 与 02 效果图 TIP 绯红竖条一致
@@ -1155,7 +1188,12 @@ const SCARLET_STREAK: ThemeSpec = {
         selection_bg,
         selection_fg: text,
         cursor_color: accent,
-        window_shadow: Shadow { offset: [0, 8], blur: 20, spread: 0, color: alpha(hex(0x18181B), 24) },
+        window_shadow: Shadow {
+            offset: [0, 8],
+            blur: 20,
+            spread: 0,
+            color: alpha(hex(0x18181B), 24),
+        },
         popup_shadow: soft_shadow,
         badge: BadgeStyle::ChiseledBolt,
         top_bar_bottom_line: TopBarBottomLine::Gradient {
@@ -1374,7 +1412,12 @@ const ATELIER_CONTRAST: ThemeSpec = {
     let active_bg = mix(sandstone, accent, 16, 100);
     let selection_bg = mix(page_bg, accent, 22, 100);
     let disabled_fg = mix(page_bg, muted, 50, 100);
-    let soft_shadow = Shadow { offset: [0, 2], blur: 6, spread: 0, color: alpha(hex(0x221E1C), 16) };
+    let soft_shadow = Shadow {
+        offset: [0, 2],
+        blur: 6,
+        spread: 0,
+        color: alpha(hex(0x221E1C), 16),
+    };
     let close_red = hex(0xC23B2B);
     let alerts = AlertColors {
         note: hex(0x0369A1),
@@ -1408,7 +1451,12 @@ const ATELIER_CONTRAST: ThemeSpec = {
         selection_bg,
         selection_fg: text,
         cursor_color: accent,
-        window_shadow: Shadow { offset: [0, 8], blur: 20, spread: 0, color: alpha(left_bg, 28) },
+        window_shadow: Shadow {
+            offset: [0, 8],
+            blur: 20,
+            spread: 0,
+            color: alpha(left_bg, 28),
+        },
         popup_shadow: soft_shadow,
         badge: BadgeStyle::ChiseledBolt,
         top_bar_bottom_line: TopBarBottomLine::Solid {
@@ -1620,7 +1668,12 @@ const CARBON_GOLD: ThemeSpec = {
     let active_bg = mix(btn_bg, accent, 18, 100);
     let selection_bg = mix(canvas, accent, 26, 100);
     let disabled_fg = mix(canvas, muted, 50, 100);
-    let dark_shadow = Shadow { offset: [0, 8], blur: 20, spread: 0, color: alpha(hex(0x000000), 115) };
+    let dark_shadow = Shadow {
+        offset: [0, 8],
+        blur: 20,
+        spread: 0,
+        color: alpha(hex(0x000000), 115),
+    };
     let alerts = AlertColors {
         note: hex(0x60A5FA),
         tip: accent, // 与 04 效果图 TIP 鎏金竖条一致
@@ -1657,9 +1710,17 @@ const CARBON_GOLD: ThemeSpec = {
         selection_fg: text,
         cursor_color: accent,
         window_shadow: dark_shadow,
-        popup_shadow: Shadow { offset: [0, 6], blur: 14, spread: 0, color: alpha(hex(0x000000), 100) },
+        popup_shadow: Shadow {
+            offset: [0, 6],
+            blur: 14,
+            spread: 0,
+            color: alpha(hex(0x000000), 100),
+        },
         badge: BadgeStyle::ChiseledBolt,
-        top_bar_bottom_line: TopBarBottomLine::Solid { color: border, left_override: None },
+        top_bar_bottom_line: TopBarBottomLine::Solid {
+            color: border,
+            left_override: None,
+        },
         active_tab_style: ActiveTabStyle::CarbonGoldUnderline,
         mode_switch: ModeSwitchStyle {
             container_bg: btn_bg,
@@ -1849,8 +1910,8 @@ const TITANIUM_GLASS: ThemeSpec = {
     let accent = hex(0xFFFFFF); // 液态银白
     let accent2 = hex(0xD1D1D6);
     let on_accent = hex(0x1C1C1F);
-    let rim_stroke = alpha(accent, 38);     // ~15% 珍珠银描边
-    let top_highlight = alpha(accent, 56);  // ~22% 上缘高光线
+    let rim_stroke = alpha(accent, 38); // ~15% 珍珠银描边
+    let top_highlight = alpha(accent, 56); // ~22% 上缘高光线
 
     // 派生色推导（纯中性钛金属深调）：
     // hover_bg = mix(glass_card, accent, 8%), active_bg = active_pill
@@ -1859,7 +1920,12 @@ const TITANIUM_GLASS: ThemeSpec = {
     let active_bg = active_pill;
     let selection_bg = mix(glass_plate, accent, 22, 100);
     let disabled_fg = mix(chassis, muted, 50, 100);
-    let glass_shadow = Shadow { offset: [0, 6], blur: 16, spread: 0, color: alpha(hex(0x000000), 110) };
+    let glass_shadow = Shadow {
+        offset: [0, 6],
+        blur: 16,
+        spread: 0,
+        color: alpha(hex(0x000000), 110),
+    };
     // 05 主张零彩色光污染：提示块以纯中性银阶区分，同时保持极高可读性
     let alerts = AlertColors {
         note: hex(0xD1D1D6),
@@ -1899,7 +1965,10 @@ const TITANIUM_GLASS: ThemeSpec = {
         window_shadow: glass_shadow,
         popup_shadow: glass_shadow,
         badge: BadgeStyle::ChiseledBolt,
-        top_bar_bottom_line: TopBarBottomLine::Solid { color: border, left_override: None },
+        top_bar_bottom_line: TopBarBottomLine::Solid {
+            color: border,
+            left_override: None,
+        },
         active_tab_style: ActiveTabStyle::SmokedGlassRim,
         mode_switch: ModeSwitchStyle {
             container_bg: glass_plate,
@@ -2092,7 +2161,13 @@ const TITANIUM_GLASS: ThemeSpec = {
     }
 };
 
-pub static SPECS: [ThemeSpec; 5] = [ZEN_HORIZON, SCARLET_STREAK, ATELIER_CONTRAST, CARBON_GOLD, TITANIUM_GLASS];
+pub static SPECS: [ThemeSpec; 5] = [
+    ZEN_HORIZON,
+    SCARLET_STREAK,
+    ATELIER_CONTRAST,
+    CARBON_GOLD,
+    TITANIUM_GLASS,
+];
 
 // ============================================================================
 // 预构建 egui Visuals 与 Spacing 缓存（每帧零重建开销）
@@ -2160,7 +2235,11 @@ fn build_widget_visuals(p: WidgetPalette) -> Widgets {
 }
 
 fn build_visuals(spec: &ThemeSpec) -> Visuals {
-    let mut v = if spec.is_dark { Visuals::dark() } else { Visuals::light() };
+    let mut v = if spec.is_dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
     v.dark_mode = spec.is_dark;
     v.override_text_color = None;
     v.weak_text_color = Some(spec.muted_fg);
@@ -2238,7 +2317,10 @@ static PREBUILT: LazyLock<[PrebuiltTheme; 5]> = LazyLock::new(|| {
         let spec = id.spec();
         let visuals = build_visuals(spec);
         let sidebar_visuals = build_sidebar_visuals(spec, &visuals);
-        PrebuiltTheme { visuals, sidebar_visuals }
+        PrebuiltTheme {
+            visuals,
+            sidebar_visuals,
+        }
     })
 });
 
@@ -2273,7 +2355,11 @@ pub fn apply(ctx: &egui::Context, id: ThemeId) {
     let spacing = unified_spacing();
 
     ctx.data_mut(|d| d.insert_temp(*THEME_CTX_KEY, id));
-    ctx.set_theme(if spec.is_dark { egui::Theme::Dark } else { egui::Theme::Light });
+    ctx.set_theme(if spec.is_dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
     ctx.all_styles_mut(|style: &mut Style| {
         style.visuals = prebuilt.visuals.clone();
         style.spacing = spacing.clone();
@@ -2300,10 +2386,7 @@ pub const H_SCROLL_ALLOCATED_HEIGHT: f32 = 11.0;
 /// - `needs_scroll = true`：保留主题悬浮半透明配色（`floating = true`），展开高度 `6px`、静默高度 `3px`，
 ///   并在内容正下方立即预留 `11px` 高度（与末行文字保持至少 `5px` 净间距，首帧即生效无跳变）。
 /// - `needs_scroll = false`：隐藏滚动条且预留高度为 `0px`，不改变原有紧凑高度。
-pub fn configure_horizontal_scroll(
-    ui: &mut egui::Ui,
-    needs_scroll: bool,
-) -> egui::scroll_area::ScrollBarVisibility {
+pub fn configure_horizontal_scroll(ui: &mut egui::Ui, needs_scroll: bool) -> egui::scroll_area::ScrollBarVisibility {
     if needs_scroll {
         // 防止嵌套在外层纵向 ScrollArea 内时，位于视口下方尚未滚入画面的超宽块
         // 被 egui 将横向滚动条 max_cross 钳位到外层 clip_rect.bottom() 而悬空闪现于预览框底边：
@@ -2456,15 +2539,26 @@ fn paint_bolt_impl(painter: &Painter, rect: Rect, color: Color32, rim: Option<(f
             p(11.3, 13.1),
             p(5.6, 13.1),
         ];
-        painter.add(egui::epaint::PathShape::closed_line(perimeter, Stroke::new(rim_sw, rim_col)));
+        painter.add(egui::epaint::PathShape::closed_line(
+            perimeter,
+            Stroke::new(rim_sw, rim_col),
+        ));
     }
 
     // 2) 将 8 顶点闪电分解为上、下两个在中心实心区深层重叠的严格凸梯形，
     //    调用 epaint 原生 PathShape::convex_polygon 获得零膨胀、零尖刺的 1px 边缘抗锯齿羽化。
     let upper_blade = vec![p(13.6, 1.8), p(14.8, 1.8), p(12.1923, 13.1), p(5.6, 13.1)];
     let lower_blade = vec![p(11.8077, 10.9), p(18.4, 10.9), p(10.4, 22.2), p(9.2, 22.2)];
-    painter.add(egui::epaint::PathShape::convex_polygon(upper_blade, color, Stroke::NONE));
-    painter.add(egui::epaint::PathShape::convex_polygon(lower_blade, color, Stroke::NONE));
+    painter.add(egui::epaint::PathShape::convex_polygon(
+        upper_blade,
+        color,
+        Stroke::NONE,
+    ));
+    painter.add(egui::epaint::PathShape::convex_polygon(
+        lower_blade,
+        color,
+        Stroke::NONE,
+    ));
 }
 
 /// 在给定背景色 `surface_bg` 上绘制严格等比、带 1px 原生抗锯齿羽化的中心对称钝尖闪电。
@@ -2534,7 +2628,10 @@ pub fn paint_dotted_vline(painter: &Painter, x: f32, y_top: f32, y_bottom: f32, 
 /// 绘制矢量双矩形复制图标（替代易受字体缺字影响的 Unicode 符号）。
 pub fn paint_copy_icon(painter: &Painter, center: Pos2, size: f32, color: Color32) {
     let stroke = Stroke::new(1.25, color);
-    let back = Rect::from_center_size(center + vec2(-size * 0.14, -size * 0.14), vec2(size * 0.56, size * 0.66));
+    let back = Rect::from_center_size(
+        center + vec2(-size * 0.14, -size * 0.14),
+        vec2(size * 0.56, size * 0.66),
+    );
     let front = Rect::from_center_size(center + vec2(size * 0.14, size * 0.14), vec2(size * 0.56, size * 0.66));
     painter.line_segment([back.left_bottom(), back.left_top()], stroke);
     painter.line_segment([back.left_top(), back.right_top()], stroke);
@@ -2552,7 +2649,11 @@ mod tests {
     fn srgb_luminance(c: Color32) -> f64 {
         let ch = |u: u8| {
             let v = u as f64 / 255.0;
-            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
         };
         0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
     }
@@ -2674,7 +2775,10 @@ mod tests {
                     };
                     paint_bolt_on(
                         &painter,
-                        Rect::from_min_size(pos2(x, 80.0), vec2(CHROME.status_bolt_size[0], CHROME.status_bolt_size[1])),
+                        Rect::from_min_size(
+                            pos2(x, 80.0),
+                            vec2(CHROME.status_bolt_size[0], CHROME.status_bolt_size[1]),
+                        ),
                         BOLT_YELLOW,
                         status_bg,
                     );
@@ -2696,7 +2800,10 @@ mod tests {
                 }
             }
             assert!(total_verts > 0, "ppp={ppp} generated zero vertices");
-            assert!(total_indices > 0 && total_indices.is_multiple_of(3), "ppp={ppp} invalid triangle count");
+            assert!(
+                total_indices > 0 && total_indices.is_multiple_of(3),
+                "ppp={ppp} invalid triangle count"
+            );
         }
     }
 
@@ -2706,7 +2813,10 @@ mod tests {
             let spec = id.spec();
             let active_ratio = contrast_ratio(spec.tabs.deleted_active_fg, spec.tabs.active_bg);
             let idle_ratio = contrast_ratio(spec.tabs.deleted_idle_fg, spec.top_bar_bg);
-            assert!(active_ratio >= 3.0, "{id:?} deleted_active_fg contrast {active_ratio:.2}");
+            assert!(
+                active_ratio >= 3.0,
+                "{id:?} deleted_active_fg contrast {active_ratio:.2}"
+            );
             assert!(idle_ratio >= 3.0, "{id:?} deleted_idle_fg contrast {idle_ratio:.2}");
         }
     }
