@@ -3,7 +3,7 @@
 use crate::html_inline::detect_media_kind;
 use crate::markdown;
 use crate::preview::{alert_meta, is_supported_highlight_lang, resolve_path};
-use crate::textproc::{self, Segment};
+use crate::textproc::{self, Segment, html_escape};
 use crate::theme::ThemeId;
 use eframe::egui::Color32;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
@@ -698,20 +698,6 @@ fn into_owned_event(ev: Event<'_>) -> Event<'static> {
         Event::Rule => Event::Rule,
         Event::TaskListMarker(b) => Event::TaskListMarker(b),
     }
-}
-
-pub fn html_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 fn css_hex(c: Color32) -> String {

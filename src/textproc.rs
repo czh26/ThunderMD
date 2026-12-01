@@ -140,6 +140,20 @@ pub fn url_at(t: &str, i: usize) -> Option<(usize, String)> {
     }
 }
 
+pub fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +175,14 @@ mod tests {
     fn ignores_sup_sub_when_disabled_and_autolink_inside_links() {
         let segs = tokenize("x^2^ www.example.com", false, false);
         assert_eq!(segs, vec![Segment::Plain("x^2^ www.example.com")]);
+    }
+
+    #[test]
+    fn escapes_html_special_chars_and_preserves_cjk() {
+        assert_eq!(
+            html_escape(r#"<a href="x&y">'中文' > "测试"</a>"#),
+            "&lt;a href=&quot;x&amp;y&quot;&gt;'中文' &gt; &quot;测试&quot;&lt;/a&gt;"
+        );
+        assert_eq!(html_escape("纯文本 123"), "纯文本 123");
     }
 }

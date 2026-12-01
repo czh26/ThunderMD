@@ -290,7 +290,7 @@ fn sanitize_node(node: &Node<'_>, extra_skip_tags: &[&str], report: &mut Sanitiz
         }
         NodeType::Text => {
             if let Some(t) = node.text() {
-                report.html.push_str(&crate::export::html_escape(&t));
+                report.html.push_str(&crate::textproc::html_escape(&t));
             }
         }
         NodeType::Element => {
@@ -332,7 +332,7 @@ fn sanitize_node(node: &Node<'_>, extra_skip_tags: &[&str], report: &mut Sanitiz
                         push_unique(&mut report.removed_attrs, name_lower);
                         if let Some(cleaned) = cleaned_opt {
                             report.html.push_str(" style=\"");
-                            report.html.push_str(&crate::export::html_escape(&cleaned));
+                            report.html.push_str(&crate::textproc::html_escape(&cleaned));
                             report.html.push('"');
                         }
                         continue;
@@ -341,7 +341,7 @@ fn sanitize_node(node: &Node<'_>, extra_skip_tags: &[&str], report: &mut Sanitiz
                 report.html.push(' ');
                 report.html.push_str(&name_lower);
                 report.html.push_str("=\"");
-                report.html.push_str(&crate::export::html_escape(val));
+                report.html.push_str(&crate::textproc::html_escape(val));
                 report.html.push('"');
             }
             if is_void_tag(&tag_lower) {
@@ -375,7 +375,7 @@ pub fn sanitize_html_with_report(html: &str) -> SanitizeReport {
         Ok(tree) => sanitize_node_children(&tree.root(), &[]),
         // 极端情况下树构造失败时，仅保留纯文本转义以防原始恶意标签穿透
         Err(_) => SanitizeReport {
-            html: crate::export::html_escape(html),
+            html: crate::textproc::html_escape(html),
             removed_tags: Vec::new(),
             removed_attrs: Vec::new(),
         },

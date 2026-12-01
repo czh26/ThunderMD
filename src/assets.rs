@@ -2,7 +2,7 @@
 
 use crate::html_inline::{MediaKind, decode_basic_entities, detect_media_kind};
 use crate::sidebar::files::{path_starts_with_ci, paths_eq};
-use crate::{export, markdown, winutil};
+use crate::{markdown, textproc, winutil};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -680,7 +680,7 @@ fn rewrite_html_tag_src(raw_tag: &str, body_offset: usize, migrator: &mut Migrat
             if key.eq_ignore_ascii_case("src")
                 && let Some(new_url) = migrator.try_migrate_url(&raw_tag[val_start..val_end], true)
             {
-                let escaped = export::html_escape(&new_url);
+                let escaped = textproc::html_escape(&new_url);
                 let mut out = String::with_capacity(raw_tag.len());
                 out.push_str(&raw_tag[..val_start]);
                 out.push_str(&escaped);
@@ -844,13 +844,13 @@ pub fn format_asset_markdown(kind: AssetKind, src: &Path, url: &str) -> String {
         }
         AssetKind::Video => format!(
             "<video src=\"{}\" title=\"{}\" controls></video>",
-            export::html_escape(url),
-            export::html_escape(&stem)
+            textproc::html_escape(url),
+            textproc::html_escape(&stem)
         ),
         AssetKind::Audio => format!(
             "<audio src=\"{}\" title=\"{}\" controls></audio>",
-            export::html_escape(url),
-            export::html_escape(&stem)
+            textproc::html_escape(url),
+            textproc::html_escape(&stem)
         ),
     }
 }
