@@ -95,250 +95,14 @@ pub fn export_markdown(md: &str, opts: &ExportOptions) -> String {
 
 pub fn export_markdown_with_report(md: &str, opts: &ExportOptions) -> ExportReport {
     let p_opts = markdown::parser_options(opts.sup_sub);
-    let mut failed_images: Vec<String> = Vec::new();
-
-    // 预扫描标题（计算去重后的 slug id 与首个一级标题）+ Front Matter title
-    let (headings, fm_title, first_h1) = prescan_doc(md, p_opts);
-    let doc_title = fm_title
-        .or(first_h1)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| opts.fallback_title.clone());
-
-    let hl_ctx = eframe::egui::Context::default();
-    let hl_style = eframe::egui::Style::default();
-    let code_theme = opts.theme.spec().code.to_code_theme(14.0);
-
-    let mut out_events: Vec<Event<'static>> = Vec::new();
-    let mut heading_idx = 0usize;
-    let mut in_meta = false;
-    let mut in_code: Option<String> = None;
-    let mut code_buf = String::new();
-    let mut in_image = false;
-    let mut in_media_image = false;
-    let mut link_depth = 0usize;
-    let mut quote_is_alert: Vec<bool> = Vec::new();
-
-    // 段落/行内缓冲，用于识别 `[TOC]` 与保证 `<mark>` 成对闭合
-    let mut top_para_depth = 0usize;
-    let mut in_para_capture = false;
-    let mut para_buf: Vec<Event<'static>> = Vec::new();
-    let mut para_plain = String::new();
-
-    let push_target = |ev: Event<'static>,
-                       in_para: bool,
-                       para_buf: &mut Vec<Event<'static>>,
-                       out: &mut Vec<Event<'static>>| {
-        if in_para { para_buf.push(ev) } else { out.push(ev) }
-    };
+    let toc = TocBuilder::prescan(md, p_opts);
+    let mut translator = ExportEventTranslator::new(opts, toc);
 
     for ev in Parser::new_ext(md, p_opts) {
-        if in_meta {
-            if matches!(ev, Event::End(TagEnd::MetadataBlock(_))) {
-                in_meta = false;
-            }
-            continue;
-        }
-        if let Some(lang) = in_code.as_deref() {
-            match ev {
-                Event::Text(t) | Event::Code(t) => code_buf.push_str(&t),
-                Event::End(TagEnd::CodeBlock) => {
-                    let lang_owned = lang.to_string();
-                    in_code = None;
-                    let raw_code = code_buf.strip_suffix('\n').unwrap_or(&code_buf);
-                    let html = render_code_html(&lang_owned, raw_code, &hl_ctx, &hl_style, &code_theme);
-                    code_buf.clear();
-                    push_target(Event::Html(html.into()), in_para_capture, &mut para_buf, &mut out_events);
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if in_media_image {
-            if matches!(ev, Event::End(TagEnd::Image)) {
-                in_media_image = false;
-            }
-            continue;
-        }
-
-        match ev {
-            Event::Start(Tag::MetadataBlock(_)) => {
-                in_meta = true;
-            }
-            Event::Start(Tag::CodeBlock(kind)) => {
-                let lang = match kind {
-                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_string(),
-                    CodeBlockKind::Indented => String::new(),
-                };
-                code_buf.clear();
-                in_code = Some(lang);
-            }
-            Event::Start(Tag::Heading { level, .. }) => {
-                let id = headings.get(heading_idx).map(|h| h.id.as_str()).unwrap_or("");
-                heading_idx += 1;
-                let html = format!("<h{} id=\"{}\">", level as u8, html_escape(id));
-                out_events.push(Event::Html(html.into()));
-            }
-            Event::End(TagEnd::Heading(level)) => {
-                out_events.push(Event::Html(format!("</h{}>\n", level as u8).into()));
-            }
-            Event::Start(Tag::Paragraph) => {
-                top_para_depth += 1;
-                if !in_para_capture && top_para_depth == 1 {
-                    in_para_capture = true;
-                    para_buf.clear();
-                    para_plain.clear();
-                } else {
-                    push_target(Event::Start(Tag::Paragraph), in_para_capture, &mut para_buf, &mut out_events);
-                }
-            }
-            Event::End(TagEnd::Paragraph) => {
-                if in_para_capture && top_para_depth == 1 {
-                    in_para_capture = false;
-                    let upper = para_plain.trim().to_ascii_uppercase();
-                    if matches!(upper.as_str(), "[TOC]" | "[[TOC]]" | "[[_TOC_]]") {
-                        out_events.push(Event::Html(render_toc_html(&headings).into()));
-                    } else {
-                        out_events.push(Event::Start(Tag::Paragraph));
-                        emit_with_marks(std::mem::take(&mut para_buf), &mut out_events);
-                        out_events.push(Event::End(TagEnd::Paragraph));
-                    }
-                    para_plain.clear();
-                } else {
-                    push_target(Event::End(TagEnd::Paragraph), in_para_capture, &mut para_buf, &mut out_events);
-                }
-                top_para_depth = top_para_depth.saturating_sub(1);
-            }
-            Event::Start(Tag::BlockQuote(kind)) => {
-                if let Some(k) = kind {
-                    quote_is_alert.push(true);
-                    let (icon, label) = alert_meta(k);
-                    let cls = alert_class(k);
-                    let h = format!(
-                        "<div class=\"alert alert-{cls}\">\n<p class=\"alert-title\">{icon} {}</p>\n",
-                        html_escape(label)
-                    );
-                    out_events.push(Event::Html(h.into()));
-                } else {
-                    quote_is_alert.push(false);
-                    out_events.push(Event::Start(Tag::BlockQuote(None)));
-                }
-            }
-            Event::End(TagEnd::BlockQuote(_)) => {
-                if quote_is_alert.pop() == Some(true) {
-                    out_events.push(Event::Html("</div>\n".into()));
-                } else {
-                    out_events.push(Event::End(TagEnd::BlockQuote(None)));
-                }
-            }
-            Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
-                link_depth += 1;
-                push_target(
-                    Event::Start(Tag::Link {
-                        link_type,
-                        dest_url: dest_url.into_string().into(),
-                        title: title.into_string().into(),
-                        id: id.into_string().into(),
-                    }),
-                    in_para_capture,
-                    &mut para_buf,
-                    &mut out_events,
-                );
-            }
-            Event::End(TagEnd::Link) => {
-                link_depth = link_depth.saturating_sub(1);
-                push_target(Event::End(TagEnd::Link), in_para_capture, &mut para_buf, &mut out_events);
-            }
-            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
-                if let Some(kind) = detect_media_kind(&dest_url) {
-                    in_media_image = true;
-                    let tag = match kind {
-                        crate::html_inline::MediaKind::Video => "video",
-                        crate::html_inline::MediaKind::Audio => "audio",
-                    };
-                    let src = html_escape(&dest_url);
-                    let h = format!("<{tag} controls src=\"{src}\"></{tag}>");
-                    push_target(Event::Html(h.into()), in_para_capture, &mut para_buf, &mut out_events);
-                } else {
-                    in_image = true;
-                    let final_url = if opts.embed_images_base64 {
-                        embed_image_if_local(&dest_url, opts.base_dir.as_deref(), &mut failed_images)
-                    } else {
-                        dest_url.into_string()
-                    };
-                    push_target(
-                        Event::Start(Tag::Image {
-                            link_type,
-                            dest_url: final_url.into(),
-                            title: title.into_string().into(),
-                            id: id.into_string().into(),
-                        }),
-                        in_para_capture,
-                        &mut para_buf,
-                        &mut out_events,
-                    );
-                }
-            }
-            Event::End(TagEnd::Image) => {
-                in_image = false;
-                push_target(Event::End(TagEnd::Image), in_para_capture, &mut para_buf, &mut out_events);
-            }
-            Event::Text(t) => {
-                if in_para_capture {
-                    para_plain.push_str(&t);
-                }
-                if in_image {
-                    push_target(Event::Text(t.into_string().into()), in_para_capture, &mut para_buf, &mut out_events);
-                } else {
-                    let allow_auto = link_depth == 0;
-                    for seg in textproc::tokenize(&t, opts.sup_sub, allow_auto) {
-                        match seg {
-                            Segment::Plain(s) => {
-                                push_target(Event::Text(s.to_owned().into()), in_para_capture, &mut para_buf, &mut out_events);
-                            }
-                            Segment::MarkToggle => {
-                                push_target(
-                                    Event::InlineHtml("__THUNDERMD_MARK_TOGGLE__".into()),
-                                    in_para_capture,
-                                    &mut para_buf,
-                                    &mut out_events,
-                                );
-                            }
-                            Segment::Sup(s) => {
-                                let h = format!("<sup>{}</sup>", html_escape(s));
-                                push_target(Event::InlineHtml(h.into()), in_para_capture, &mut para_buf, &mut out_events);
-                            }
-                            Segment::Sub(s) => {
-                                let h = format!("<sub>{}</sub>", html_escape(s));
-                                push_target(Event::InlineHtml(h.into()), in_para_capture, &mut para_buf, &mut out_events);
-                            }
-                            Segment::Emoji(e) => {
-                                push_target(Event::Text(e.into()), in_para_capture, &mut para_buf, &mut out_events);
-                            }
-                            Segment::Autolink { text, url } => {
-                                let h = format!("<a href=\"{}\">{}</a>", html_escape(&url), html_escape(text));
-                                push_target(Event::InlineHtml(h.into()), in_para_capture, &mut para_buf, &mut out_events);
-                            }
-                        }
-                    }
-                }
-            }
-            Event::Html(h) => {
-                let fixed = normalize_media_html(&h, opts, &mut failed_images);
-                push_target(Event::Html(fixed.into()), in_para_capture, &mut para_buf, &mut out_events);
-            }
-            Event::InlineHtml(h) => {
-                let fixed = normalize_media_html(&h, opts, &mut failed_images);
-                push_target(Event::InlineHtml(fixed.into()), in_para_capture, &mut para_buf, &mut out_events);
-            }
-            other => {
-                push_target(into_owned_event(other), in_para_capture, &mut para_buf, &mut out_events);
-            }
-        }
+        translator.process_event(ev);
     }
 
-    if !para_buf.is_empty() {
-        emit_with_marks(para_buf, &mut out_events);
-    }
+    let (doc_title, out_events, failed_images) = translator.finish();
 
     let mut body = String::new();
     pulldown_cmark::html::push_html(&mut body, out_events.into_iter());
@@ -364,6 +128,353 @@ struct HeadingInfo {
     level: u8,
     text: String,
     id: String,
+}
+
+struct TocBuilder {
+    headings: Vec<HeadingInfo>,
+    heading_idx: usize,
+    fm_title: Option<String>,
+    first_h1: Option<String>,
+}
+
+impl TocBuilder {
+    fn prescan(md: &str, opts: Options) -> Self {
+        let (headings, fm_title, first_h1) = prescan_doc(md, opts);
+        Self { headings, heading_idx: 0, fm_title, first_h1 }
+    }
+
+    fn doc_title(&self, fallback: &str) -> String {
+        self.fm_title
+            .as_deref()
+            .or(self.first_h1.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(fallback)
+            .to_string()
+    }
+
+    fn next_heading_open_html(&mut self, level: u8) -> String {
+        let id = self.headings.get(self.heading_idx).map(|h| h.id.as_str()).unwrap_or("");
+        self.heading_idx += 1;
+        format!("<h{} id=\"{}\">", level, html_escape(id))
+    }
+
+    fn render_toc_html(&self) -> String {
+        render_toc_html(&self.headings)
+    }
+
+    fn is_toc_placeholder(plain: &str) -> bool {
+        let upper = plain.trim().to_ascii_uppercase();
+        matches!(upper.as_str(), "[TOC]" | "[[TOC]]" | "[[_TOC_]]")
+    }
+}
+
+struct CodeScanState {
+    active_lang: Option<String>,
+    buf: String,
+    ctx: eframe::egui::Context,
+    style: eframe::egui::Style,
+    theme: egui_extras::syntax_highlighting::CodeTheme,
+}
+
+impl CodeScanState {
+    fn new(theme: ThemeId) -> Self {
+        Self {
+            active_lang: None,
+            buf: String::new(),
+            ctx: eframe::egui::Context::default(),
+            style: eframe::egui::Style::default(),
+            theme: theme.spec().code.to_code_theme(14.0),
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.active_lang.is_some()
+    }
+
+    fn start(&mut self, kind: CodeBlockKind<'_>) {
+        let lang = match kind {
+            CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or("").to_string(),
+            CodeBlockKind::Indented => String::new(),
+        };
+        self.buf.clear();
+        self.active_lang = Some(lang);
+    }
+
+    fn handle_event(&mut self, ev: Event<'_>) -> Option<Event<'static>> {
+        match ev {
+            Event::Text(t) | Event::Code(t) => {
+                self.buf.push_str(&t);
+                None
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                let lang = self.active_lang.take().unwrap_or_default();
+                let raw_code = self.buf.strip_suffix('\n').unwrap_or(&self.buf);
+                let html = render_code_html(&lang, raw_code, &self.ctx, &self.style, &self.theme);
+                self.buf.clear();
+                Some(Event::Html(html.into()))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ParagraphBuffer {
+    depth: usize,
+    capturing: bool,
+    events: Vec<Event<'static>>,
+    plain: String,
+}
+
+impl ParagraphBuffer {
+    fn push(&mut self, ev: Event<'static>, out: &mut Vec<Event<'static>>) {
+        if self.capturing {
+            self.events.push(ev);
+        } else {
+            out.push(ev);
+        }
+    }
+
+    fn push_plain(&mut self, text: &str) {
+        if self.capturing {
+            self.plain.push_str(text);
+        }
+    }
+
+    fn start_paragraph(&mut self, out: &mut Vec<Event<'static>>) {
+        self.depth += 1;
+        if !self.capturing && self.depth == 1 {
+            self.capturing = true;
+            self.events.clear();
+            self.plain.clear();
+        } else {
+            self.push(Event::Start(Tag::Paragraph), out);
+        }
+    }
+
+    fn end_paragraph(&mut self, toc: &TocBuilder, out: &mut Vec<Event<'static>>) {
+        if self.capturing && self.depth == 1 {
+            self.capturing = false;
+            if TocBuilder::is_toc_placeholder(&self.plain) {
+                out.push(Event::Html(toc.render_toc_html().into()));
+            } else {
+                out.push(Event::Start(Tag::Paragraph));
+                emit_with_marks(std::mem::take(&mut self.events), out);
+                out.push(Event::End(TagEnd::Paragraph));
+            }
+            self.plain.clear();
+        } else {
+            self.push(Event::End(TagEnd::Paragraph), out);
+        }
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn flush_remaining(&mut self, out: &mut Vec<Event<'static>>) {
+        if !self.events.is_empty() {
+            emit_with_marks(std::mem::take(&mut self.events), out);
+        }
+    }
+}
+
+struct ExportEventTranslator<'a> {
+    opts: &'a ExportOptions,
+    toc: TocBuilder,
+    code: CodeScanState,
+    para: ParagraphBuffer,
+    out_events: Vec<Event<'static>>,
+    failed_images: Vec<String>,
+    in_meta: bool,
+    in_image: bool,
+    in_media_image: bool,
+    link_depth: usize,
+    quote_is_alert: Vec<bool>,
+}
+
+impl<'a> ExportEventTranslator<'a> {
+    fn new(opts: &'a ExportOptions, toc: TocBuilder) -> Self {
+        Self {
+            opts,
+            toc,
+            code: CodeScanState::new(opts.theme),
+            para: ParagraphBuffer::default(),
+            out_events: Vec::new(),
+            failed_images: Vec::new(),
+            in_meta: false,
+            in_image: false,
+            in_media_image: false,
+            link_depth: 0,
+            quote_is_alert: Vec::new(),
+        }
+    }
+
+    fn process_event(&mut self, ev: Event<'_>) {
+        if self.in_meta {
+            if matches!(ev, Event::End(TagEnd::MetadataBlock(_))) {
+                self.in_meta = false;
+            }
+            return;
+        }
+        if self.code.is_active() {
+            if let Some(code_ev) = self.code.handle_event(ev) {
+                self.para.push(code_ev, &mut self.out_events);
+            }
+            return;
+        }
+        if self.in_media_image {
+            if matches!(ev, Event::End(TagEnd::Image)) {
+                self.in_media_image = false;
+            }
+            return;
+        }
+
+        match ev {
+            Event::Start(Tag::MetadataBlock(_)) => {
+                self.in_meta = true;
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                self.code.start(kind);
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                let html = self.toc.next_heading_open_html(level as u8);
+                self.out_events.push(Event::Html(html.into()));
+            }
+            Event::End(TagEnd::Heading(level)) => {
+                self.out_events.push(Event::Html(format!("</h{}>\n", level as u8).into()));
+            }
+            Event::Start(Tag::Paragraph) => {
+                self.para.start_paragraph(&mut self.out_events);
+            }
+            Event::End(TagEnd::Paragraph) => {
+                self.para.end_paragraph(&self.toc, &mut self.out_events);
+            }
+            Event::Start(Tag::BlockQuote(kind)) => {
+                self.handle_blockquote_start(kind);
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                if self.quote_is_alert.pop() == Some(true) {
+                    self.out_events.push(Event::Html("</div>\n".into()));
+                } else {
+                    self.out_events.push(Event::End(TagEnd::BlockQuote(None)));
+                }
+            }
+            Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
+                self.link_depth += 1;
+                self.para.push(
+                    Event::Start(Tag::Link {
+                        link_type,
+                        dest_url: dest_url.into_string().into(),
+                        title: title.into_string().into(),
+                        id: id.into_string().into(),
+                    }),
+                    &mut self.out_events,
+                );
+            }
+            Event::End(TagEnd::Link) => {
+                self.link_depth = self.link_depth.saturating_sub(1);
+                self.para.push(Event::End(TagEnd::Link), &mut self.out_events);
+            }
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+                self.handle_image_start(link_type, dest_url, title, id);
+            }
+            Event::End(TagEnd::Image) => {
+                self.in_image = false;
+                self.para.push(Event::End(TagEnd::Image), &mut self.out_events);
+            }
+            Event::Text(t) => {
+                self.handle_text(t);
+            }
+            Event::Html(h) => {
+                let fixed = normalize_media_html(&h, self.opts, &mut self.failed_images);
+                self.para.push(Event::Html(fixed.into()), &mut self.out_events);
+            }
+            Event::InlineHtml(h) => {
+                let fixed = normalize_media_html(&h, self.opts, &mut self.failed_images);
+                self.para.push(Event::InlineHtml(fixed.into()), &mut self.out_events);
+            }
+            other => {
+                self.para.push(into_owned_event(other), &mut self.out_events);
+            }
+        }
+    }
+
+    fn handle_blockquote_start(&mut self, kind: Option<BlockQuoteKind>) {
+        if let Some(k) = kind {
+            self.quote_is_alert.push(true);
+            let (icon, label) = alert_meta(k);
+            let cls = alert_class(k);
+            let h = format!(
+                "<div class=\"alert alert-{cls}\">\n<p class=\"alert-title\">{icon} {}</p>\n",
+                html_escape(label)
+            );
+            self.out_events.push(Event::Html(h.into()));
+        } else {
+            self.quote_is_alert.push(false);
+            self.out_events.push(Event::Start(Tag::BlockQuote(None)));
+        }
+    }
+
+    fn handle_image_start(
+        &mut self,
+        link_type: pulldown_cmark::LinkType,
+        dest_url: CowStr<'_>,
+        title: CowStr<'_>,
+        id: CowStr<'_>,
+    ) {
+        if let Some(kind) = detect_media_kind(&dest_url) {
+            self.in_media_image = true;
+            let tag = match kind {
+                crate::html_inline::MediaKind::Video => "video",
+                crate::html_inline::MediaKind::Audio => "audio",
+            };
+            let src = html_escape(&dest_url);
+            let h = format!("<{tag} controls src=\"{src}\"></{tag}>");
+            self.para.push(Event::Html(h.into()), &mut self.out_events);
+        } else {
+            self.in_image = true;
+            let final_url = if self.opts.embed_images_base64 {
+                embed_image_if_local(&dest_url, self.opts.base_dir.as_deref(), &mut self.failed_images)
+            } else {
+                dest_url.into_string()
+            };
+            self.para.push(
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url: final_url.into(),
+                    title: title.into_string().into(),
+                    id: id.into_string().into(),
+                }),
+                &mut self.out_events,
+            );
+        }
+    }
+
+    fn handle_text(&mut self, t: CowStr<'_>) {
+        self.para.push_plain(&t);
+        if self.in_image {
+            self.para.push(Event::Text(t.into_string().into()), &mut self.out_events);
+            return;
+        }
+        let allow_auto = self.link_depth == 0;
+        for seg in textproc::tokenize(&t, self.opts.sup_sub, allow_auto) {
+            let ev = match seg {
+                Segment::Plain(s) => Event::Text(s.to_owned().into()),
+                Segment::MarkToggle => Event::InlineHtml("__THUNDERMD_MARK_TOGGLE__".into()),
+                Segment::Sup(s) => Event::InlineHtml(format!("<sup>{}</sup>", html_escape(s)).into()),
+                Segment::Sub(s) => Event::InlineHtml(format!("<sub>{}</sub>", html_escape(s)).into()),
+                Segment::Emoji(e) => Event::Text(e.into()),
+                Segment::Autolink { text, url } => {
+                    Event::InlineHtml(format!("<a href=\"{}\">{}</a>", html_escape(&url), html_escape(text)).into())
+                }
+            };
+            self.para.push(ev, &mut self.out_events);
+        }
+    }
+
+    fn finish(mut self) -> (String, Vec<Event<'static>>, Vec<String>) {
+        self.para.flush_remaining(&mut self.out_events);
+        let doc_title = self.toc.doc_title(&self.opts.fallback_title);
+        (doc_title, self.out_events, self.failed_images)
+    }
 }
 
 fn prescan_doc(md: &str, opts: Options) -> (Vec<HeadingInfo>, Option<String>, Option<String>) {
