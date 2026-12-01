@@ -8,7 +8,12 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 pub enum JobResult {
-    ExportDone { path: PathBuf, failed_images: Vec<String> },
+    ExportDone {
+        path: PathBuf,
+        failed_images: Vec<String>,
+        removed_tags: Vec<String>,
+        removed_attrs: Vec<String>,
+    },
     ImportDone(ImportedDoc),
     Failed(String),
 }
@@ -68,10 +73,19 @@ impl JobHub {
         while let Ok(res) = self.rx.try_recv() {
             self.running = self.running.saturating_sub(1);
             match res {
-                JobResult::ExportDone { path, failed_images } => {
+                JobResult::ExportDone {
+                    path,
+                    failed_images,
+                    removed_tags,
+                    removed_attrs,
+                } => {
                     self.last_exported = Some(LastExport {
                         path,
-                        warning: crate::export::format_failed_images_notice(&failed_images),
+                        warning: crate::export::format_export_warning(
+                            &failed_images,
+                            &removed_tags,
+                            &removed_attrs,
+                        ),
                     });
                 }
                 JobResult::ImportDone(doc) => imports.push(doc),
@@ -195,5 +209,31 @@ mod tests {
         let msg = error.expect("panic 应转化为 JobResult::Failed");
         assert!(msg.contains("后台任务异常："), "实际错误：{msg}");
         assert!(msg.contains("模拟后台任务崩溃"), "实际错误：{msg}");
+    }
+
+    #[test]
+    fn export_done_populates_sanitization_warning_notice() {
+        let mut hub = JobHub::default();
+        hub.spawn(egui::Context::default(), || JobResult::ExportDone {
+            path: PathBuf::from("out.html"),
+            failed_images: Vec::new(),
+            removed_tags: vec!["script".into(), "iframe".into()],
+            removed_attrs: vec!["onerror".into()],
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let _ = hub.poll();
+            if hub.last_exported.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let exported = hub.last_exported.expect("应收到 ExportDone");
+        let warn = exported.warning.expect("有过滤项时必须生成提示");
+        assert!(warn.contains("<script>"));
+        assert!(warn.contains("<iframe>"));
+        assert!(warn.contains("onerror"));
     }
 }

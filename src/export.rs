@@ -15,6 +15,7 @@ pub struct ExportOptions {
     pub full_document: bool,
     pub theme: ThemeId,
     pub embed_images_base64: bool,
+    pub sanitize_raw_html: bool,
     pub base_dir: Option<PathBuf>,
     pub sup_sub: bool,
     pub fallback_title: String,
@@ -24,6 +25,8 @@ pub struct ExportOptions {
 pub struct ExportReport {
     pub html: String,
     pub failed_images: Vec<String>,
+    pub removed_tags: Vec<String>,
+    pub removed_attrs: Vec<String>,
 }
 
 pub fn format_failed_images_notice(failed: &[String]) -> Option<String> {
@@ -41,6 +44,36 @@ pub fn format_failed_images_notice(failed: &[String]) -> Option<String> {
     ))
 }
 
+pub fn format_sanitized_html_notice(removed_tags: &[String], removed_attrs: &[String]) -> Option<String> {
+    if removed_tags.is_empty() && removed_attrs.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if !removed_tags.is_empty() {
+        let tags: Vec<String> = removed_tags.iter().map(|t| format!("<{t}>")).collect();
+        parts.push(format!("移除标签 {}", tags.join("、")));
+    }
+    if !removed_attrs.is_empty() {
+        parts.push(format!("移除/清理属性 {}", removed_attrs.join("、")));
+    }
+    Some(format!("已过滤原始 HTML：{}", parts.join("；")))
+}
+
+pub fn format_export_warning(
+    failed_images: &[String],
+    removed_tags: &[String],
+    removed_attrs: &[String],
+) -> Option<String> {
+    let img_notice = format_failed_images_notice(failed_images);
+    let sanitize_notice = format_sanitized_html_notice(removed_tags, removed_attrs);
+    match (img_notice, sanitize_notice) {
+        (Some(img), Some(san)) => Some(format!("{img}；{san}")),
+        (Some(img), None) => Some(img),
+        (None, Some(san)) => Some(format!("导出成功，{san}")),
+        (None, None) => None,
+    }
+}
+
 pub fn to_html_fragment(md: &str, base_dir: Option<&Path>, sup_sub: bool) -> String {
     export_markdown(
         md,
@@ -48,6 +81,7 @@ pub fn to_html_fragment(md: &str, base_dir: Option<&Path>, sup_sub: bool) -> Str
             full_document: false,
             theme: ThemeId::ZenHorizon,
             embed_images_base64: false,
+            sanitize_raw_html: false,
             base_dir: base_dir.map(Path::to_path_buf),
             sup_sub,
             fallback_title: "ThunderMD 导出".into(),
@@ -309,12 +343,20 @@ pub fn export_markdown_with_report(md: &str, opts: &ExportOptions) -> ExportRepo
     let mut body = String::new();
     pulldown_cmark::html::push_html(&mut body, out_events.into_iter());
 
+    let (removed_tags, removed_attrs) = if opts.sanitize_raw_html {
+        let sanitized = crate::convert::sanitize_html_with_report(&body);
+        body = sanitized.html;
+        (sanitized.removed_tags, sanitized.removed_attrs)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
     let html = if opts.full_document {
         wrap_full_document(&doc_title, &body, opts.theme)
     } else {
         body
     };
-    ExportReport { html, failed_images }
+    ExportReport { html, failed_images, removed_tags, removed_attrs }
 }
 
 #[derive(Clone)]
@@ -768,6 +810,7 @@ mod tests {
                 full_document: true,
                 theme: ThemeId::ZenHorizon,
                 embed_images_base64: false,
+                sanitize_raw_html: false,
                 base_dir: None,
                 sup_sub: true,
                 fallback_title: "默认标题".into(),
@@ -879,6 +922,7 @@ fn demo() {}
                 full_document: true,
                 theme: ThemeId::ZenHorizon,
                 embed_images_base64: false,
+                sanitize_raw_html: false,
                 base_dir: None,
                 sup_sub: false,
                 fallback_title: "默认标题".into(),
@@ -915,6 +959,7 @@ fn demo() {}
                 full_document: true,
                 theme: ThemeId::ZenHorizon,
                 embed_images_base64: true,
+                sanitize_raw_html: false,
                 base_dir: Some(dir.clone()),
                 sup_sub: false,
                 fallback_title: "导出测试".into(),
@@ -940,5 +985,126 @@ fn demo() {}
         assert!(format_failed_images_notice(&[]).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_raw_html_preserved_by_default_and_sanitized_when_enabled() {
+        let md = "\
+# 安全导出
+
+<iframe src=\"https://example.com/embed\"></iframe>
+<svg width=\"16\" height=\"16\" onload=\"alert(1)\"><circle r=\"4\"/></svg>
+<img src=\"x\" onerror=\"alert(1)\" alt=\"img\">
+<a href=\"javascript:alert(1)\">bad</a>
+<span style=\"width:expression(alert(1)); color:red\">红字</span>
+
+```rust
+let html = \"<script>not_executed</script>\";
+```
+";
+
+        // 1. 默认关闭过滤：保留原始 <iframe> / <svg> 等，不产生移除清单
+        let raw_report = export_markdown_with_report(
+            md,
+            &ExportOptions {
+                full_document: false,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                fallback_title: "默认导出".into(),
+            },
+        );
+        assert!(raw_report.html.contains("<iframe"));
+        assert!(raw_report.html.contains("<svg"));
+        assert!(raw_report.removed_tags.is_empty());
+        assert!(raw_report.removed_attrs.is_empty());
+
+        // 2. 开启过滤：移除危险标签与属性，保留安全内容与代码块，并返回完整清单提示
+        let safe_report = export_markdown_with_report(
+            md,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: true,
+                base_dir: None,
+                sup_sub: false,
+                fallback_title: "安全导出".into(),
+            },
+        );
+        assert!(!safe_report.html.contains("<iframe"));
+        assert!(!safe_report.html.contains("<svg"));
+        assert!(!safe_report.html.contains("onerror"));
+        assert!(!safe_report.html.contains("javascript:alert"));
+        assert!(!safe_report.html.contains("expression("));
+        // 完整 HTML 文档主题 <style> 不受影响，正文代码块与安全 style 保留
+        assert!(safe_report.html.contains("<style>"));
+        assert!(safe_report.html.contains("not_executed"));
+        assert!(safe_report.html.contains(r#"style="color:red""#));
+        assert!(safe_report.removed_tags.contains(&"iframe".to_string()));
+        assert!(safe_report.removed_tags.contains(&"svg".to_string()));
+        assert!(safe_report.removed_attrs.contains(&"onerror".to_string()));
+        assert!(safe_report.removed_attrs.contains(&"href".to_string()));
+        assert!(safe_report.removed_attrs.contains(&"style".to_string()));
+
+        let warn = format_export_warning(&[], &safe_report.removed_tags, &safe_report.removed_attrs).unwrap();
+        assert!(warn.contains("<iframe>"));
+        assert!(warn.contains("<svg>"));
+        assert!(warn.contains("onerror"));
+        assert!(warn.contains("href"));
+        assert!(warn.contains("style"));
+
+        let combined = format_export_warning(
+            &["missing.png".to_string()],
+            &safe_report.removed_tags,
+            &safe_report.removed_attrs,
+        )
+        .unwrap();
+        assert!(combined.contains("missing.png"));
+        assert!(combined.contains("<iframe>"));
+    }
+
+    #[test]
+    fn export_sanitization_has_zero_false_positives_on_normal_markdown() {
+        let md = "\
+# 正常文档
+
+[TOC]
+
+> [!NOTE]
+> 这是一条提示块
+
+- [x] 完成事项
+- [ ] 待办事项
+
+<span style=\"color:red\">红字</span>
+
+```rust
+fn main() {
+    let html = \"<script>x</script>\";
+}
+```
+";
+        let report = export_markdown_with_report(
+            md,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: true,
+                base_dir: None,
+                sup_sub: false,
+                fallback_title: "正常文档".into(),
+            },
+        );
+        assert!(report.removed_tags.is_empty(), "不应误删标签: {:?}", report.removed_tags);
+        assert!(report.removed_attrs.is_empty(), "不应误删属性: {:?}", report.removed_attrs);
+        assert!(format_export_warning(&[], &report.removed_tags, &report.removed_attrs).is_none());
+        assert!(report.html.contains(r#"<nav class="toc">"#));
+        assert!(report.html.contains("alert-note"));
+        assert!(report.html.contains(r#"style="color:red""#));
+        assert!(report.html.contains("type=\"checkbox\""));
     }
 }

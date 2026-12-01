@@ -2958,6 +2958,7 @@ impl MdApp {
             full_document,
             theme: export_theme,
             embed_images_base64: full_document && self.settings.export_embed_images,
+            sanitize_raw_html: self.settings.export_sanitize_raw_html,
             base_dir: doc.base_dir().map(Path::to_path_buf),
             sup_sub: self.settings.sup_sub,
             fallback_title: stem,
@@ -2968,6 +2969,8 @@ impl MdApp {
                 Ok(()) => crate::jobs::JobResult::ExportDone {
                     path: out_path,
                     failed_images: report.failed_images,
+                    removed_tags: report.removed_tags,
+                    removed_attrs: report.removed_attrs,
                 },
                 Err(e) => crate::jobs::JobResult::Failed(format!("导出 HTML 失败：{}\n{e}", out_path.display())),
             }
@@ -2998,6 +3001,10 @@ impl MdApp {
                 ui.label(egui::RichText::new("图片资源").strong());
                 ui.checkbox(&mut self.settings.export_embed_images, "将本地图片转为 Base64 内嵌到 HTML")
                     .on_hover_text("开启后可生成单文件 HTML，方便离线分享；关闭则保留相对路径。");
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("安全过滤").strong());
+                ui.checkbox(&mut self.settings.export_sanitize_raw_html, "过滤文档中的原始 HTML")
+                    .on_hover_text("开启后在导出时移除 <script>、<iframe>、<svg> 等危险标签、on* 事件属性及不安全链接，并在导出提示中列出被移除项；默认关闭以保留存量文档中的合法内嵌 HTML。");
                 ui.add_space(10.0);
                 ui.separator();
                 ui.horizontal(|ui| {

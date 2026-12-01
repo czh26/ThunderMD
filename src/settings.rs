@@ -109,6 +109,9 @@ pub struct Settings {
     /// 导出 HTML 时将本地图片转为 Base64 内嵌
     #[serde(default)]
     pub export_embed_images: bool,
+    /// 导出 HTML 时过滤文档中的原始 HTML 危险标签、事件属性与不安全链接（默认关闭）
+    #[serde(default)]
+    pub export_sanitize_raw_html: bool,
 }
 
 impl Default for Settings {
@@ -150,6 +153,7 @@ impl Default for Settings {
             recent_files: Vec::new(),
             export_follow_theme: true,
             export_embed_images: false,
+            export_sanitize_raw_html: false,
         }
     }
 }
@@ -402,15 +406,18 @@ mod tests {
         let empty: Settings = serde_json::from_str("{}").unwrap();
         assert!(empty.export_follow_theme);
         assert!(!empty.export_embed_images);
+        assert!(!empty.export_sanitize_raw_html);
 
         let custom = Settings {
             export_follow_theme: false,
             export_embed_images: true,
+            export_sanitize_raw_html: true,
             ..Default::default()
         };
         let json = serde_json::to_string(&custom).unwrap();
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert!(!loaded.export_follow_theme);
         assert!(loaded.export_embed_images);
+        assert!(loaded.export_sanitize_raw_html);
     }
 }

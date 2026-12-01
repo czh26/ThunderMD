@@ -37,6 +37,8 @@ pub fn import_html_file(path: &Path) -> Result<ImportedDoc, String> {
     Ok(import_html_bytes(&bytes, Some(path)))
 }
 
+const IMPORT_BOILERPLATE_TAGS: &[&str] = &["head", "nav", "aside", "footer"];
+
 pub fn import_html_bytes(bytes: &[u8], source_path: Option<&Path>) -> ImportedDoc {
     let html = decode_html_bytes(bytes);
     let cleaned = convert::clean_html_input(&html);
@@ -56,14 +58,14 @@ pub fn import_html_bytes(bytes: &[u8], source_path: Option<&Path>) -> ImportedDo
                 && !serialize_preferred_tag(&root, "main", &mut body_html)
                 && !serialize_preferred_tag(&root, "body", &mut body_html)
             {
-                serialize_children_clean(&root, &mut body_html);
+                body_html = convert::sanitize_node_children(&root, IMPORT_BOILERPLATE_TAGS).html;
             }
             body_html
         }
-        Err(_) => cleaned,
+        Err(_) => convert::sanitize_html(&cleaned),
     };
 
-    let markdown = convert::html_to_markdown(&content_html);
+    let markdown = convert::sanitized_html_to_markdown(&content_html);
     let base_dir = source_path.and_then(|p| p.parent().map(winutil::clean_path));
     ImportedDoc { title, markdown, base_dir }
 }
@@ -101,71 +103,27 @@ fn collect_plain_text(node: &Node<'_>, out: &mut String) {
     }
 }
 
-fn should_skip_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "head" | "nav" | "aside" | "footer" | "script" | "style" | "noscript" | "form" | "svg"
-    )
+fn should_skip_extraction(tag: &str) -> bool {
+    convert::is_dangerous_tag(tag)
+        || IMPORT_BOILERPLATE_TAGS
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(tag))
 }
 
 fn serialize_preferred_tag(node: &Node<'_>, target: &str, out: &mut String) -> bool {
     for ch in node.children().iter() {
         if ch.node_type() == NodeType::Element {
             let tag = ch.tag_name().unwrap_or("");
-            if tag == target {
-                serialize_children_clean(&ch, out);
+            if tag.eq_ignore_ascii_case(target) {
+                *out = convert::sanitize_node_children(&ch, IMPORT_BOILERPLATE_TAGS).html;
                 return true;
             }
-            if !should_skip_tag(tag) && serialize_preferred_tag(&ch, target, out) {
+            if !should_skip_extraction(tag) && serialize_preferred_tag(&ch, target, out) {
                 return true;
             }
         }
     }
     false
-}
-
-fn serialize_children_clean(parent: &Node<'_>, out: &mut String) {
-    for ch in parent.children().iter() {
-        serialize_node_clean(&ch, out);
-    }
-}
-
-fn serialize_node_clean(node: &Node<'_>, out: &mut String) {
-    match node.node_type() {
-        NodeType::Text => {
-            if let Some(t) = node.text() {
-                out.push_str(&crate::export::html_escape(&t));
-            }
-        }
-        NodeType::Element => {
-            let tag = node.tag_name().unwrap_or("");
-            if should_skip_tag(tag) {
-                return;
-            }
-            out.push('<');
-            out.push_str(tag);
-            for (name, val) in node.attrs().iter() {
-                if name.starts_with("on") {
-                    continue;
-                }
-                out.push(' ');
-                out.push_str(name);
-                out.push_str("=\"");
-                out.push_str(&crate::export::html_escape(val));
-                out.push('"');
-            }
-            if matches!(tag, "br" | "hr" | "img" | "source" | "meta" | "link" | "input") {
-                out.push('>');
-                return;
-            }
-            out.push('>');
-            serialize_children_clean(node, out);
-            out.push_str("</");
-            out.push_str(tag);
-            out.push('>');
-        }
-        _ => {}
-    }
 }
 
 /// 将导入文档中基于 `old_base` 的相对图片路径换算为相对于 `new_base`。
@@ -293,5 +251,34 @@ mod tests {
 
         let rebased = rewrite_relative_image_paths(&doc.markdown, Path::new(r"C:\docs\sub"), Path::new(r"C:\docs"));
         assert!(rebased.contains("sub/images/pic.png"));
+    }
+
+    #[test]
+    fn import_sanitizes_dangerous_elements_attrs_and_urls_consistently() {
+        let html = r#"
+        <html><head><title>安全导入测试</title><meta http-equiv="refresh" content="0;url=https://evil.example"></head>
+        <body>
+            <article>
+                <h1>安全标题</h1>
+                <iframe src="https://evil.example"><iframe>内部</iframe></iframe>
+                <svg onload="alert(1)"><text>svg文本</text></svg>
+                <img src="images/ok.png" onerror="alert(1)" alt="配图">
+                <a href="javascript:alert(1)">恶意链接</a>
+                <a href="data:text/html,<script>alert(1)</script>">数据链接</a>
+                <span style="width:expression(alert(1)); color:blue">样式正文</span>
+            </article>
+        </body></html>
+        "#;
+        let doc = import_html_bytes(html.as_bytes(), None);
+        assert_eq!(doc.title, "安全导入测试");
+        assert!(doc.markdown.contains("# 安全标题"));
+        assert!(doc.markdown.contains("![配图](images/ok.png)"));
+        assert!(doc.markdown.contains("恶意链接"));
+        assert!(doc.markdown.contains("数据链接"));
+        assert!(doc.markdown.contains("样式正文"));
+        let lower = doc.markdown.to_ascii_lowercase();
+        for forbidden in ["iframe", "svg", "onerror", "javascript", "data:text/html", "expression", "alert", "meta"] {
+            assert!(!lower.contains(forbidden), "导入结果不应包含 `{forbidden}`:\n{}", doc.markdown);
+        }
     }
 }
