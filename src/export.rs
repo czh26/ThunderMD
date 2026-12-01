@@ -1093,4 +1093,206 @@ fn main() {
         assert!(report.html.contains(r#"style="color:red""#));
         assert!(report.html.contains("type=\"checkbox\""));
     }
+
+    #[test]
+    fn snapshot_rich_markdown_fragment_exact() {
+        let md = "\
+---
+title: 快照文档
+---
+
+[TOC]
+
+# 一级标题 :rocket:
+
+## 重复标题
+
+## 重复标题
+
+### 自定义锚点 {#custom-anchor}
+
+正文包含 ==高亮==、x^2^、H~2~O、裸链接 https://example.com/a 与 [链接内 https://b.test](https://b.test)。
+
+> [!TIP]
+> 提示块内容
+
+> 普通引用
+
+```rust
+let n = 1;
+```
+
+```txt
+plain & <tag>
+```
+
+    indented_code()
+
+![图片 alt ==不转标记==](img.png)
+
+![演示视频](demo.mp4)
+
+![演示音频](clip.mp3)
+
+<video src=\"v.mp4\"></video>
+
+<audio src=\"a.mp3\" controls></audio>
+
+- [x] 已完成
+- [ ] 待办
+
+| 列A | 列B |
+| --- | --- |
+| 1 | 2 |
+";
+        let actual = export_markdown(
+            md,
+            &ExportOptions {
+                full_document: false,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: true,
+                fallback_title: "回退标题".into(),
+            },
+        );
+        let expected = "<nav class=\"toc\">\n<ul>\n<li style=\"margin-left:0em\"><a href=\"#一级标题-\">一级标题 🚀</a></li>\n<li style=\"margin-left:1em\"><a href=\"#重复标题\">重复标题</a></li>\n<li style=\"margin-left:1em\"><a href=\"#重复标题-1\">重复标题</a></li>\n<li style=\"margin-left:2em\"><a href=\"#custom-anchor\">自定义锚点</a></li>\n</ul>\n</nav>\n<h1 id=\"一级标题-\">一级标题 🚀</h1>\n<h2 id=\"重复标题\">重复标题</h2>\n<h2 id=\"重复标题-1\">重复标题</h2>\n<h3 id=\"custom-anchor\">自定义锚点</h3>\n<p>正文包含 <mark>高亮</mark>、x^2^、H<sub>2</sub>O、裸链接 <a href=\"https://example.com/a\">https://example.com/a</a> 与 <a href=\"https://b.test\">链接内 https://b.test</a>。</p>\n<div class=\"alert alert-tip\">\n<p class=\"alert-title\">💡 提示 Tip</p>\n<p>提示块内容</p>\n</div>\n<blockquote>\n<p>普通引用</p>\n</blockquote>\n<pre><code class=\"language-rust\"><span style=\"color:#9a3412\">let</span> <span style=\"color:#0f766e\">n</span> <span style=\"color:#57534e\">=</span> <span style=\"color:#0f766e\">1</span><span style=\"color:#57534e\">;</span></code></pre>\n<pre><code class=\"language-txt\">plain &amp; &lt;tag&gt;</code></pre>\n<pre><code>indented_code()</code></pre>\n<p><img src=\"img.png\" alt=\"图片 alt ==不转标记==\" /></p>\n<p><video controls src=\"demo.mp4\"></video></p>\n<p><audio controls src=\"clip.mp3\"></audio></p>\n<p><video src=\"v.mp4\" controls></video></p>\n<p><audio src=\"a.mp3\" controls></audio></p>\n<ul>\n<li><input disabled=\"\" type=\"checkbox\" checked=\"\"/>\n已完成</li>\n<li><input disabled=\"\" type=\"checkbox\"/>\n待办</li>\n</ul>\n<table><thead><tr><th>列A</th><th>列B</th></tr></thead><tbody>\n<tr><td>1</td><td>2</td></tr>\n</tbody></table>\n";
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn snapshot_full_document_zen_horizon_exact() {
+        let md = "\
+---
+title: \"完整文档标题\"
+---
+
+[TOC]
+
+# 章节一
+
+> [!WARNING]
+> 注意事项
+
+```rust
+fn hi() {}
+```
+";
+        let actual = export_markdown(
+            md,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                fallback_title: "默认标题".into(),
+            },
+        );
+        let expected = concat!(
+            "<!DOCTYPE html>\n",
+            "<html lang=\"zh-CN\">\n",
+            "<head>\n",
+            "<meta charset=\"utf-8\">\n",
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
+            "<title>完整文档标题</title>\n",
+            "<style>\n",
+            "  :root { color-scheme: light; }\n",
+            "  body { margin: 0; padding: 32px 20px 64px; background: #faf9f5; color: #1c1917; font-family: -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Microsoft YaHei UI\", sans-serif; line-height: 1.7; }\n",
+            "  .markdown-body { max-width: 860px; margin: 0 auto; }\n",
+            "  h1, h2, h3, h4, h5, h6 { color: #110f0e; margin: 1.4em 0 0.6em; line-height: 1.3; }\n",
+            "  h1, h2 { border-bottom: 1px solid #e5e0d5; padding-bottom: 0.3em; }\n",
+            "  a { color: #ea580c; text-decoration: none; }\n",
+            "  a:hover { text-decoration: underline; }\n",
+            "  p, ul, ol, blockquote, pre, table, details { margin: 0 0 1em; }\n",
+            "  code { background: #f2efe7; padding: 0.15em 0.4em; border-radius: 4px; font-family: Consolas, \"Cascadia Mono\", monospace; font-size: 0.9em; }\n",
+            "  pre { background: #f2efe7; border: 1px solid #e5e0d5; border-radius: 8px; padding: 14px 16px; overflow-x: auto; }\n",
+            "  pre code { background: transparent; padding: 0; font-size: 0.9em; }\n",
+            "  blockquote { border-left: 4px solid #e5e0d5; margin-left: 0; padding: 4px 16px; color: #78716c; }\n",
+            "  mark { background: #fef08a; color: #1c1917; padding: 0 3px; border-radius: 3px; }\n",
+            "  kbd { background: #ffffff; border: 1px solid #e5e0d5; border-radius: 4px; padding: 1px 6px; font-family: Consolas, monospace; font-size: 0.88em; }\n",
+            "  table { border-collapse: collapse; width: 100%; }\n",
+            "  th, td { border: 1px solid #e5e0d5; padding: 8px 12px; }\n",
+            "  th { background: #ffffff; }\n",
+            "  img, video, audio { max-width: 100%; border-radius: 6px; }\n",
+            "  details { background: #ffffff; border: 1px solid #e5e0d5; border-radius: 6px; padding: 10px 14px; }\n",
+            "  details summary { cursor: pointer; font-weight: 600; color: #110f0e; }\n",
+            "  nav.toc { background: #ffffff; border: 1px solid #e5e0d5; border-radius: 6px; padding: 12px 18px; margin-bottom: 1.2em; }\n",
+            "  nav.toc ul { list-style: none; padding: 0; margin: 0; }\n",
+            "  .alert { border-left: 4px solid #0284c7; background: #f2efe7; padding: 10px 16px; border-radius: 0 8px 8px 0; margin-bottom: 1em; }\n",
+            "  .alert-title { font-weight: 600; margin-bottom: 4px; }\n",
+            "  .alert-note { border-left-color: #0284c7; }\n",
+            "  .alert-tip { border-left-color: #f97316; }\n",
+            "  .alert-important { border-left-color: #7c3aed; }\n",
+            "  .alert-warning { border-left-color: #d97706; }\n",
+            "  .alert-caution { border-left-color: #dc2626; }\n",
+            "</style>\n",
+            "</head>\n",
+            "<body>\n",
+            "<article class=\"markdown-body\">\n",
+            "<nav class=\"toc\">\n",
+            "<ul>\n",
+            "<li style=\"margin-left:0em\"><a href=\"#章节一\">章节一</a></li>\n",
+            "</ul>\n",
+            "</nav>\n",
+            "<h1 id=\"章节一\">章节一</h1>\n",
+            "<div class=\"alert alert-warning\">\n",
+            "<p class=\"alert-title\">⚠ 警告 Warning</p>\n",
+            "<p>注意事项</p>\n",
+            "</div>\n",
+            "<pre><code class=\"language-rust\"><span style=\"color:#9a3412\">fn</span> <span style=\"color:#ea580c\">hi</span><span style=\"color:#57534e\">()</span> <span style=\"color:#57534e\">{}</span></code></pre>\n\n",
+            "</article>\n",
+            "</body>\n",
+            "</html>\n",
+        );
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn snapshot_unpaired_marks_and_title_fallback_exact() {
+        let md_h1 = "\
+[[TOC]]
+
+# 首个一级标题
+
+==成对== 与 ==未闭合
+
+==**加粗高亮**==
+";
+        let html_h1 = export_markdown(
+            md_h1,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                fallback_title: "兜底标题".into(),
+            },
+        );
+        let md_fallback = "[[_TOC_]]\n\n## 二级标题\n\n普通段落。\n";
+        let html_fallback = export_markdown(
+            md_fallback,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                fallback_title: "兜底标题".into(),
+            },
+        );
+        assert!(html_h1.contains("<title>首个一级标题</title>"));
+        assert!(html_h1.ends_with(
+            "<nav class=\"toc\">\n<ul>\n<li style=\"margin-left:0em\"><a href=\"#首个一级标题\">首个一级标题</a></li>\n</ul>\n</nav>\n<h1 id=\"首个一级标题\">首个一级标题</h1>\n<p><mark>成对</mark> 与 ==未闭合</p>\n<p><mark><strong>加粗高亮</strong></mark></p>\n\n</article>\n</body>\n</html>\n"
+        ));
+        assert!(html_fallback.contains("<title>兜底标题</title>"));
+        assert!(html_fallback.ends_with(
+            "<nav class=\"toc\">\n<ul>\n<li style=\"margin-left:0em\"><a href=\"#二级标题\">二级标题</a></li>\n</ul>\n</nav>\n<h2 id=\"二级标题\">二级标题</h2>\n<p>普通段落。</p>\n\n</article>\n</body>\n</html>\n"
+        ));
+    }
 }
