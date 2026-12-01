@@ -81,13 +81,15 @@ impl SidebarState {
         self.articles.set_root(ctx, clean.as_deref());
     }
 
-    pub fn poll_watchers(&mut self, ctx: &egui::Context) {
+    pub fn poll_watchers(&mut self, ctx: &egui::Context) -> Vec<PathBuf> {
         let mut any_fs_change = false;
+        let mut changed_paths = Vec::new();
         if let Some(rx) = &self.watch_rx {
             while let Ok(paths) = rx.try_recv() {
                 any_fs_change = true;
                 for p in paths {
                     self.files.mark_dirty(&p);
+                    changed_paths.push(p);
                 }
             }
         }
@@ -101,6 +103,7 @@ impl SidebarState {
             self.articles.trigger_scan(ctx);
         }
         self.prev_focused = focused;
+        changed_paths
     }
 
     #[allow(clippy::too_many_arguments)]

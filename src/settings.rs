@@ -112,6 +112,9 @@ pub struct Settings {
     /// 导出 HTML 时过滤文档中的原始 HTML 危险标签、事件属性与不安全链接（默认关闭）
     #[serde(default)]
     pub export_sanitize_raw_html: bool,
+    /// 外部程序修改当前文件且文档无未保存修改时自动重新加载（默认开启）
+    #[serde(default = "default_true")]
+    pub auto_reload_external: bool,
 }
 
 impl Default for Settings {
@@ -154,6 +157,7 @@ impl Default for Settings {
             export_follow_theme: true,
             export_embed_images: false,
             export_sanitize_raw_html: false,
+            auto_reload_external: true,
         }
     }
 }
@@ -419,5 +423,17 @@ mod tests {
         assert!(!loaded.export_follow_theme);
         assert!(loaded.export_embed_images);
         assert!(loaded.export_sanitize_raw_html);
+    }
+
+    #[test]
+    fn auto_reload_external_defaults_to_true_and_roundtrips() {
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(empty.auto_reload_external);
+        assert!(Settings::default().auto_reload_external);
+
+        let custom = Settings { auto_reload_external: false, ..Default::default() };
+        let json = serde_json::to_string(&custom).unwrap();
+        let loaded: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!loaded.auto_reload_external);
     }
 }

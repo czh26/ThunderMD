@@ -5,6 +5,7 @@ mod clipboard;
 mod commands;
 mod convert;
 mod dialog;
+mod disk_watch;
 mod document;
 mod editor;
 mod encoding;

@@ -624,6 +624,8 @@ pub struct TabColors {
     pub hover_bg: Color32,
     pub active_fg: Color32,
     pub idle_fg: Color32,
+    pub deleted_active_fg: Color32,
+    pub deleted_idle_fg: Color32,
     pub border: Color32,
     pub accent: Color32,
     pub secondary_accent: Color32,
@@ -990,6 +992,8 @@ const ZEN_HORIZON: ThemeSpec = {
             hover_bg: mix(canvas, text, 5, 100),
             active_fg: text,
             idle_fg: muted,
+            deleted_active_fg: muted,
+            deleted_idle_fg: mix(canvas, muted, 85, 100),
             border,
             accent,
             secondary_accent: accent2,
@@ -1234,6 +1238,8 @@ const SCARLET_STREAK: ThemeSpec = {
             hover_bg,
             active_fg: on_accent,
             idle_fg: muted,
+            deleted_active_fg: mix(accent, on_accent, 88, 100),
+            deleted_idle_fg: mix(chrome, muted, 85, 100),
             border,
             accent,
             secondary_accent: gold,
@@ -1484,6 +1490,8 @@ const ATELIER_CONTRAST: ThemeSpec = {
             hover_bg: mix(tab_strip, text, 6, 100),
             active_fg: text,
             idle_fg: muted,
+            deleted_active_fg: muted,
+            deleted_idle_fg: mix(tab_strip, muted, 85, 100),
             border: split_line,
             accent,
             secondary_accent: accent2,
@@ -1719,6 +1727,8 @@ const CARBON_GOLD: ThemeSpec = {
             hover_bg,
             active_fg: text,
             idle_fg: muted,
+            deleted_active_fg: muted,
+            deleted_idle_fg: mix(chrome, muted, 85, 100),
             border,
             accent,
             secondary_accent: accent2,
@@ -1971,6 +1981,8 @@ const TITANIUM_GLASS: ThemeSpec = {
             hover_bg,
             active_fg: accent,
             idle_fg: muted,
+            deleted_active_fg: muted,
+            deleted_idle_fg: mix(chassis, muted, 85, 100),
             border: rim_stroke,
             accent,
             secondary_accent: top_highlight,
@@ -2685,6 +2697,17 @@ mod tests {
             }
             assert!(total_verts > 0, "ppp={ppp} generated zero vertices");
             assert!(total_indices > 0 && total_indices.is_multiple_of(3), "ppp={ppp} invalid triangle count");
+        }
+    }
+
+    #[test]
+    fn deleted_tab_colors_meet_contrast_in_all_themes() {
+        for id in ThemeId::ALL {
+            let spec = id.spec();
+            let active_ratio = contrast_ratio(spec.tabs.deleted_active_fg, spec.tabs.active_bg);
+            let idle_ratio = contrast_ratio(spec.tabs.deleted_idle_fg, spec.top_bar_bg);
+            assert!(active_ratio >= 3.0, "{id:?} deleted_active_fg contrast {active_ratio:.2}");
+            assert!(idle_ratio >= 3.0, "{id:?} deleted_idle_fg contrast {idle_ratio:.2}");
         }
     }
 }

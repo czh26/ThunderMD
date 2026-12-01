@@ -1,5 +1,6 @@
 //! 单文档状态与解析/统计缓存。
 
+use crate::disk_watch::{DiskState, ExternalFileStatus};
 use crate::encoding::{self, DecodedText, LineEnding, TextEncoding};
 use crate::find::FindState;
 use crate::highlight::Highlighter;
@@ -111,6 +112,9 @@ pub struct Document {
     pub encoding: TextEncoding,
     pub has_bom: bool,
     pub line_ending: LineEnding,
+    pub disk_state: Option<DiskState>,
+    pub external_status: ExternalFileStatus,
+    pub deleted_banner_dismissed: bool,
     pub is_manual: bool,
     pub is_welcome: bool,
     pub version: u64,
@@ -142,6 +146,9 @@ impl Document {
             encoding: TextEncoding::Utf8,
             has_bom: false,
             line_ending: LineEnding::Lf,
+            disk_state: None,
+            external_status: ExternalFileStatus::Synced,
+            deleted_banner_dismissed: false,
             is_manual: false,
             is_welcome: false,
             version: 1,
@@ -191,6 +198,16 @@ impl Document {
         doc.has_bom = decoded.has_bom;
         doc.line_ending = decoded.line_ending;
         doc
+    }
+
+    pub fn from_decoded_with_state(path: PathBuf, decoded: DecodedText, disk_state: DiskState) -> Self {
+        let mut doc = Self::from_decoded(path, decoded);
+        doc.disk_state = Some(disk_state);
+        doc
+    }
+
+    pub fn is_externally_deleted(&self) -> bool {
+        matches!(self.external_status, ExternalFileStatus::Deleted)
     }
 
     pub fn from_imported(title: String, text: String, base_dir: Option<PathBuf>) -> Self {

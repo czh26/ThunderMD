@@ -2,9 +2,12 @@
 
 use crate::commands::Command;
 use crate::dialog;
+use crate::disk_watch::{
+    self, DiskState, DiskWatchHub, ExternalChangeAction, ExternalFileStatus, PreSaveDecision,
+};
 use crate::document::{Document, ParseConfig};
 use crate::editor::{self, EditorConfig};
-use crate::encoding::{self, EncodeError, TextEncoding};
+use crate::encoding::{self, DecodedText, EncodeError, TextEncoding};
 use crate::file_assoc::{self, AssocStatus};
 use crate::file_io;
 use crate::find::{self, FindAction};
@@ -68,6 +71,15 @@ struct PendingUtf8Save {
     after: AfterSaveAction,
 }
 
+#[derive(Clone)]
+struct PendingOverwriteSave {
+    doc_uid: u64,
+    path: PathBuf,
+    #[allow(dead_code)]
+    disk: DiskState,
+    after: AfterSaveAction,
+}
+
 struct ShotRunner {
     path: PathBuf,
     frames: u32,
@@ -113,6 +125,9 @@ pub struct MdApp {
     error: Option<String>,
     pending_decode_fallback: VecDeque<PathBuf>,
     pending_utf8_save: Option<PendingUtf8Save>,
+    pending_overwrite_save: Option<PendingOverwriteSave>,
+    disk_watch: DiskWatchHub,
+    last_disk_poll: Instant,
     editor_rect: Rect,
     preview_rect: Rect,
     font_catalog: Option<FontCatalog>,
@@ -239,6 +254,9 @@ impl MdApp {
             error: None,
             pending_decode_fallback: VecDeque::new(),
             pending_utf8_save: None,
+            pending_overwrite_save: None,
+            disk_watch: DiskWatchHub::new(cc.egui_ctx.clone()),
+            last_disk_poll: Instant::now(),
             editor_rect: Rect::NOTHING,
             preview_rect: Rect::NOTHING,
             font_catalog: None,
@@ -471,14 +489,29 @@ impl MdApp {
 
     // ---------- 文件与标签操作 ----------
 
-    fn read_doc_from_disk(path: &Path) -> Result<Document, ReadDocError> {
+    fn read_decoded_with_state(path: &Path) -> Result<(DecodedText, DiskState), ReadDocError> {
+        let meta = std::fs::metadata(path)
+            .map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
+        let mut mtime = meta.modified().ok();
         let bytes = std::fs::read(path)
             .map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
+        if bytes.len() as u64 != meta.len()
+            && let Ok(m2) = std::fs::metadata(path)
+        {
+            mtime = m2.modified().ok();
+        }
+        let disk_state = disk_watch::disk_state_from_parts(mtime, &bytes);
         let clean = winutil::clean_path(path);
         match encoding::decode_text_bytes(&bytes) {
-            Ok(decoded) => Ok(Document::from_decoded(clean, decoded)),
+            Ok(decoded) => Ok((decoded, disk_state)),
             Err(_) => Err(ReadDocError::UnrecognizedEncoding(clean)),
         }
+    }
+
+    fn read_doc_from_disk(path: &Path) -> Result<Document, ReadDocError> {
+        let clean = winutil::clean_path(path);
+        let (decoded, disk_state) = Self::read_decoded_with_state(&clean)?;
+        Ok(Document::from_decoded_with_state(clean, decoded, disk_state))
     }
 
     fn open_file_silent(&mut self, path: PathBuf) {
@@ -494,6 +527,7 @@ impl MdApp {
         if let Some(idx) = self.find_open_tab(&clean) {
             self.active = idx;
             self.settings.record_recent_file(&clean);
+            self.enqueue_doc_disk_check(idx, true);
             return;
         }
         match Self::read_doc_from_disk(&clean) {
@@ -519,8 +553,10 @@ impl MdApp {
         if let Some(idx) = self.find_open_tab(&clean) {
             self.active = idx;
             self.settings.record_recent_file(&clean);
+            self.enqueue_doc_disk_check(idx, true);
             return;
         }
+        let mtime = std::fs::metadata(&clean).ok().and_then(|m| m.modified().ok());
         let bytes = match std::fs::read(&clean) {
             Ok(b) => b,
             Err(e) => {
@@ -528,8 +564,9 @@ impl MdApp {
                 return;
             }
         };
+        let disk_state = disk_watch::disk_state_from_parts(mtime, &bytes);
         let decoded = encoding::decode_lossy_utf8(&bytes);
-        let doc = Document::from_decoded(clean.clone(), decoded);
+        let doc = Document::from_decoded_with_state(clean.clone(), decoded, disk_state);
         self.settings.record_recent_file(&clean);
         self.push_or_activate_doc(doc);
     }
@@ -590,7 +627,7 @@ impl MdApp {
             return false;
         }
         if let Some(path) = self.docs[idx].path.clone() {
-            self.write_doc_with_continuation(idx, path, after)
+            self.write_doc_inner(idx, path, after, true)
         } else {
             self.save_doc_as_with_continuation(idx, after)
         }
@@ -617,16 +654,45 @@ impl MdApp {
             .set_file_name(name)
             .save_file();
         match picked {
-            Some(p) => self.write_doc_with_continuation(idx, winutil::clean_path(&p), after),
+            Some(p) => self.write_doc_inner(idx, winutil::clean_path(&p), after, false),
             None => false,
         }
     }
 
     fn write_doc(&mut self, idx: usize, path: PathBuf) -> bool {
-        self.write_doc_with_continuation(idx, path, AfterSaveAction::None)
+        self.write_doc_inner(idx, path, AfterSaveAction::None, false)
     }
 
-    fn write_doc_with_continuation(&mut self, idx: usize, path: PathBuf, after: AfterSaveAction) -> bool {
+    fn write_doc_inner(
+        &mut self,
+        idx: usize,
+        path: PathBuf,
+        after: AfterSaveAction,
+        check_external: bool,
+    ) -> bool {
+        if check_external {
+            match disk_watch::probe_file_for_pre_save(&path, self.docs[idx].disk_state.as_ref()) {
+                PreSaveDecision::ConfirmOverwrite(disk) => {
+                    self.docs[idx].external_status = ExternalFileStatus::Modified { disk };
+                    self.pending_overwrite_save = Some(PendingOverwriteSave {
+                        doc_uid: self.docs[idx].uid,
+                        path,
+                        disk,
+                        after,
+                    });
+                    return false;
+                }
+                PreSaveDecision::Proceed { recreate_deleted } => {
+                    if recreate_deleted
+                        && let Some(parent) = path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+            }
+        }
+
         let rebased = self.docs[idx]
             .base_dir_hint
             .as_deref()
@@ -662,14 +728,212 @@ impl MdApp {
                     self.docs[idx].bump_version();
                 }
                 self.settings.record_recent_file(&path);
+                let new_state = disk_watch::disk_state_after_write(&path, &bytes);
                 self.docs[idx].path = Some(path);
                 self.docs[idx].title_hint = None;
                 self.docs[idx].dirty = false;
+                self.docs[idx].disk_state = Some(new_state);
+                self.docs[idx].external_status = ExternalFileStatus::Synced;
+                self.docs[idx].deleted_banner_dismissed = false;
                 true
             }
             Err(e) => {
                 self.error = Some(format!("保存失败：{}\n{e}", path.display()));
                 false
+            }
+        }
+    }
+
+    fn finish_after_save(&mut self, ctx: &egui::Context, after: AfterSaveAction) {
+        match after {
+            AfterSaveAction::None => {}
+            AfterSaveAction::CloseTab(uid) => {
+                if let Some(cur) = self.idx_by_uid(uid) {
+                    self.force_close_idx(cur);
+                }
+            }
+            AfterSaveAction::CloseBatch(uids) => {
+                if let Some((&first, rest)) = uids.split_first() {
+                    if let Some(cur) = self.idx_by_uid(first) {
+                        self.force_close_idx(cur);
+                    }
+                    self.save_and_close_batch(rest);
+                }
+            }
+            AfterSaveAction::Quit(uids) => {
+                if let Some((_, rest)) = uids.split_first() {
+                    self.save_and_quit(ctx, rest);
+                }
+            }
+        }
+    }
+
+    fn reload_doc_from_disk(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        preloaded: Option<(DecodedText, DiskState)>,
+        show_toast: bool,
+    ) -> bool {
+        let Some(path) = self.docs.get(idx).and_then(|d| d.path.clone()) else {
+            return false;
+        };
+        let (decoded, disk_state) = match preloaded {
+            Some(pair) => pair,
+            None => match Self::read_decoded_with_state(&path) {
+                Ok(pair) => pair,
+                Err(ReadDocError::Io(msg)) => {
+                    self.error = Some(msg);
+                    return false;
+                }
+                Err(ReadDocError::UnrecognizedEncoding(p)) => {
+                    self.error = Some(format!(
+                        "重新加载失败：无法识别文件「{}」的编码（既不是 UTF-8 / UTF-16，也不是 GBK）。",
+                        p.display()
+                    ));
+                    return false;
+                }
+            },
+        };
+
+        let prev_cursor_byte = editor::current_cursor_byte(ctx, &self.docs[idx]);
+        let prev_top_byte = self.docs[idx].editor_top_byte;
+        let doc = &mut self.docs[idx];
+        let clamped_cursor = disk_watch::clamp_byte_offset(&decoded.text, prev_cursor_byte);
+        let clamped_top = disk_watch::clamp_byte_offset(&decoded.text, prev_top_byte);
+
+        doc.text = decoded.text;
+        doc.encoding = decoded.encoding;
+        doc.has_bom = decoded.has_bom;
+        doc.line_ending = decoded.line_ending;
+        doc.dirty = false;
+        doc.disk_state = Some(disk_state);
+        doc.external_status = ExternalFileStatus::Synced;
+        doc.deleted_banner_dismissed = false;
+        doc.bump_version();
+        doc.find.invalidate();
+        doc.pending_selection = Some(clamped_cursor..clamped_cursor);
+        doc.scroll_to_selection = false;
+        doc.editor_top_byte = clamped_top;
+
+        if show_toast {
+            let msg = if idx == self.active {
+                "已从磁盘重新加载".to_string()
+            } else {
+                format!("「{}」已从磁盘重新加载", self.docs[idx].display_name())
+            };
+            self.show_notice(msg);
+        }
+        true
+    }
+
+    fn enqueue_doc_disk_check(&mut self, idx: usize, metadata_only_fast_path: bool) {
+        let Some(doc) = self.docs.get(idx) else { return };
+        if doc.is_special() {
+            return;
+        }
+        let (Some(path), Some(recorded)) = (doc.path.clone(), doc.disk_state) else {
+            return;
+        };
+        self.disk_watch.enqueue(disk_watch::CheckRequest {
+            doc_uid: doc.uid,
+            path,
+            recorded,
+            metadata_only_fast_path,
+            decode_on_modify: !doc.dirty && self.settings.auto_reload_external,
+        });
+    }
+
+    fn check_all_open_docs_disk(&mut self, metadata_only_fast_path: bool) {
+        for idx in 0..self.docs.len() {
+            self.enqueue_doc_disk_check(idx, metadata_only_fast_path);
+        }
+    }
+
+    fn check_open_docs_matching_paths(&mut self, changed_paths: &[PathBuf]) {
+        if changed_paths.is_empty() {
+            return;
+        }
+        let cleaned: Vec<PathBuf> = changed_paths.iter().map(|p| winutil::clean_path(p)).collect();
+        for idx in 0..self.docs.len() {
+            let matches = self.docs[idx]
+                .path
+                .as_ref()
+                .is_some_and(|dp| cleaned.iter().any(|cp| crate::sidebar::files::paths_eq(dp, cp)));
+            if matches {
+                self.enqueue_doc_disk_check(idx, false);
+            }
+        }
+    }
+
+    fn poll_active_doc_timer(&mut self, ctx: &egui::Context) {
+        let active_has_disk = !self.doc().is_special()
+            && self.doc().path.is_some()
+            && self.doc().disk_state.is_some();
+        if !active_has_disk {
+            return;
+        }
+        let interval = Duration::from_secs(3);
+        let elapsed = self.last_disk_poll.elapsed();
+        if elapsed >= interval {
+            self.last_disk_poll = Instant::now();
+            self.enqueue_doc_disk_check(self.active, true);
+            ctx.request_repaint_after(interval);
+        } else {
+            ctx.request_repaint_after(interval - elapsed);
+        }
+    }
+
+    fn poll_disk_watch(&mut self, ctx: &egui::Context) {
+        let (outcomes, rechecks) = self.disk_watch.poll();
+        for outcome in outcomes {
+            let Some(idx) = self.idx_by_uid(outcome.doc_uid) else { continue };
+            let same_path = self.docs[idx]
+                .path
+                .as_ref()
+                .is_some_and(|p| crate::sidebar::files::paths_eq(p, &outcome.path));
+            if !same_path || self.docs[idx].disk_state != Some(outcome.checked_against) {
+                continue;
+            }
+            let dirty = self.docs[idx].dirty;
+            let auto_reload = self.settings.auto_reload_external;
+            match disk_watch::decide_external_change(outcome.probe, dirty, auto_reload) {
+                ExternalChangeAction::None {
+                    refreshed_state,
+                    clear_external_status,
+                } => {
+                    if let Some(st) = refreshed_state {
+                        self.docs[idx].disk_state = Some(st);
+                    }
+                    if clear_external_status
+                        && !matches!(self.docs[idx].external_status, ExternalFileStatus::Synced)
+                    {
+                        self.docs[idx].external_status = ExternalFileStatus::Synced;
+                        self.docs[idx].deleted_banner_dismissed = false;
+                    }
+                }
+                ExternalChangeAction::AutoReload(disk) => match outcome.decoded {
+                    Some(Ok(decoded)) => {
+                        self.reload_doc_from_disk(ctx, idx, Some((decoded, disk)), true);
+                    }
+                    Some(Err(_)) => {
+                        self.docs[idx].external_status = ExternalFileStatus::Modified { disk };
+                    }
+                    None => {
+                        self.reload_doc_from_disk(ctx, idx, None, true);
+                    }
+                },
+                ExternalChangeAction::PromptConflict(disk) => {
+                    self.docs[idx].external_status = ExternalFileStatus::Modified { disk };
+                }
+                ExternalChangeAction::MarkDeleted => {
+                    self.docs[idx].external_status = ExternalFileStatus::Deleted;
+                }
+            }
+        }
+        for (uid, meta_only) in rechecks {
+            if let Some(idx) = self.idx_by_uid(uid) {
+                self.enqueue_doc_disk_check(idx, meta_only);
             }
         }
     }
@@ -746,8 +1010,16 @@ impl MdApp {
             if let Some(p) = &d.path {
                 if crate::sidebar::files::paths_eq(p, &old_clean) {
                     d.path = Some(new_clean.clone());
+                    if matches!(d.external_status, ExternalFileStatus::Deleted) {
+                        d.external_status = ExternalFileStatus::Synced;
+                        d.deleted_banner_dismissed = false;
+                    }
                 } else if let Ok(rel) = p.strip_prefix(&old_clean) {
                     d.path = Some(new_clean.join(rel));
+                    if matches!(d.external_status, ExternalFileStatus::Deleted) {
+                        d.external_status = ExternalFileStatus::Synced;
+                        d.deleted_banner_dismissed = false;
+                    }
                 }
             }
         }
@@ -765,6 +1037,9 @@ impl MdApp {
             if affected {
                 if d.dirty {
                     d.path = None;
+                    d.disk_state = None;
+                    d.external_status = ExternalFileStatus::Synced;
+                    d.deleted_banner_dismissed = false;
                 } else {
                     to_close.push(i);
                 }
@@ -1047,11 +1322,13 @@ impl MdApp {
             Command::NextTab => {
                 if !self.docs.is_empty() {
                     self.active = (self.active + 1) % self.docs.len();
+                    self.enqueue_doc_disk_check(self.active, true);
                 }
             }
             Command::PrevTab => {
                 if !self.docs.is_empty() {
                     self.active = (self.active + self.docs.len() - 1) % self.docs.len();
+                    self.enqueue_doc_disk_check(self.active, true);
                 }
             }
             Command::Open => self.open_dialog(),
@@ -1167,7 +1444,8 @@ impl MdApp {
             || self.error.is_some()
             || self.export_dialog_open
             || !self.pending_decode_fallback.is_empty()
-            || self.pending_utf8_save.is_some();
+            || self.pending_utf8_save.is_some()
+            || self.pending_overwrite_save.is_some();
         let mut has_conflict = self.shortcuts_ui.has_conflict();
         if dialog::handle_dialogs_escape(
             ctx,
@@ -1510,6 +1788,7 @@ impl MdApp {
                             egui::Checkbox::new(&mut self.settings.auto_pair_in_code, "代码块内也自动补全"),
                         );
                         ui.checkbox(&mut self.settings.restore_tabs, "启动时恢复上次打开的标签");
+                        ui.checkbox(&mut self.settings.auto_reload_external, "外部修改时自动重新加载");
                         if ui
                             .checkbox(&mut self.settings.single_instance, "单窗口模式（双击文件在已有窗口打开）")
                             .changed()
@@ -1808,6 +2087,7 @@ impl MdApp {
             TabAction::Select(i) => {
                 if i < self.docs.len() {
                     self.active = i;
+                    self.enqueue_doc_disk_check(self.active, true);
                 }
             }
             TabAction::Close(i) => self.request_close_tab(i),
@@ -1902,6 +2182,7 @@ impl MdApp {
             doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "未保存的新文件".into())
         };
         let dirty = doc.dirty;
+        let is_deleted = doc.is_externally_deleted();
         let full = doc.stats.full;
         let sel = doc.stats.sel;
         let ms = if self.shot.is_some() { 0.2 } else { doc.parsed.last_parse_ms().max(0.1) };
@@ -1941,9 +2222,11 @@ impl MdApp {
         }
         .max(bar_rect.left());
         let left_clip = Rect::from_min_max(bar_rect.min, pos2(left_max_x, bar_rect.max.y));
+        let deleted_reserve = if is_deleted { 58.0 } else { 0.0 };
         let avail_left_w = (left_max_x
             - (bar_rect.left() + CHROME.status_h_margin)
-            - if dirty { CHROME.status_dirty_reserve_w } else { 4.0 })
+            - if dirty { CHROME.status_dirty_reserve_w } else { 4.0 }
+            - deleted_reserve)
             .max(24.0);
         let display_path = if split_left_active
             && ui.fonts_mut(|f| f.layout_no_wrap(full_path.clone(), sb_font.clone(), left_fg)).size().x > avail_left_w
@@ -1969,8 +2252,16 @@ impl MdApp {
         let path_x = theme::snap_px(bar_rect.left() + CHROME.status_h_margin, ppp);
         let path_y = theme::galley_ink_centered_pos_y(sb_top_px, sb_bot_px, &path_galley, ppp);
         clipped.galley(pos2(path_x, path_y), path_galley.clone(), left_fg);
+        let mut cursor_x = path_x + path_galley.size().x;
+        if is_deleted {
+            let del_galley = ui.fonts_mut(|f| f.layout_no_wrap("(已删除)".into(), sb_font.clone(), spec.semantic.error));
+            let del_y = theme::galley_ink_centered_pos_y(sb_top_px, sb_bot_px, &del_galley, ppp);
+            let del_x = theme::snap_px(cursor_x + CHROME.status_dirty_gap, ppp);
+            cursor_x = del_x + del_galley.size().x;
+            clipped.galley(pos2(del_x, del_y), del_galley, spec.semantic.error);
+        }
         if dirty {
-            let dot_cx = path_x + path_galley.size().x + CHROME.status_dirty_gap + CHROME.status_dirty_dot_radius;
+            let dot_cx = cursor_x + CHROME.status_dirty_gap + CHROME.status_dirty_dot_radius;
             clipped.circle_filled(pos2(dot_cx, sb_center_y), CHROME.status_dirty_dot_radius, spec.semantic.dirty_dot);
             let dirty_galley = ui.fonts_mut(|f| f.layout_no_wrap("未保存".into(), sb_font, spec.semantic.dirty_dot));
             let dirty_y = theme::galley_ink_centered_pos_y(sb_top_px, sb_bot_px, &dirty_galley, ppp);
@@ -2083,6 +2374,7 @@ impl MdApp {
             || self.export_dialog_open
             || !self.pending_decode_fallback.is_empty()
             || self.pending_utf8_save.is_some()
+            || self.pending_overwrite_save.is_some()
             || self.stats_popup_open;
         let cfg = ManualViewCfg {
             editor_font_size: self.settings.editor_font_size,
@@ -2417,27 +2709,7 @@ impl MdApp {
                 self.docs[idx].encoding = TextEncoding::Utf8;
                 self.docs[idx].has_bom = false;
                 if self.write_doc(idx, pending.path) {
-                    match pending.after {
-                        AfterSaveAction::None => {}
-                        AfterSaveAction::CloseTab(uid) => {
-                            if let Some(cur) = self.idx_by_uid(uid) {
-                                self.force_close_idx(cur);
-                            }
-                        }
-                        AfterSaveAction::CloseBatch(uids) => {
-                            if let Some((&first, rest)) = uids.split_first() {
-                                if let Some(cur) = self.idx_by_uid(first) {
-                                    self.force_close_idx(cur);
-                                }
-                                self.save_and_close_batch(rest);
-                            }
-                        }
-                        AfterSaveAction::Quit(uids) => {
-                            if let Some((_, rest)) = uids.split_first() {
-                                self.save_and_quit(ctx, rest);
-                            }
-                        }
-                    }
+                    self.finish_after_save(ctx, pending.after);
                 } else {
                     self.docs[idx].encoding = prev_encoding;
                     self.docs[idx].has_bom = prev_bom;
@@ -2448,6 +2720,152 @@ impl MdApp {
             }
             None => {}
         }
+    }
+
+    fn overwrite_save_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_overwrite_save.clone() else {
+            return;
+        };
+        let Some(idx) = self.idx_by_uid(pending.doc_uid) else {
+            self.pending_overwrite_save = None;
+            return;
+        };
+        let spec = theme::current(ctx);
+        let name = self.docs[idx].display_name();
+        let mut choice = None;
+        egui::Window::new("文件已被修改")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(400.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("文件「{name}」已被其他程序修改，仍要覆盖吗？"));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(pending.path.display().to_string())
+                        .small()
+                        .color(spec.muted_fg),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("若选择覆盖，磁盘上的外部修改将被永久替换。")
+                        .color(spec.semantic.warn),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("覆盖").clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("另存为…").clicked() {
+                        choice = Some(1);
+                    }
+                    if ui.button("取消").clicked() {
+                        choice = Some(2);
+                    }
+                });
+            });
+        match choice {
+            Some(0) => {
+                self.pending_overwrite_save = None;
+                if self.write_doc_inner(idx, pending.path, pending.after.clone(), false) {
+                    self.finish_after_save(ctx, pending.after);
+                }
+            }
+            Some(1) => {
+                self.pending_overwrite_save = None;
+                if self.save_doc_as_with_continuation(idx, pending.after.clone()) {
+                    self.finish_after_save(ctx, pending.after);
+                }
+            }
+            Some(_) => {
+                self.pending_overwrite_save = None;
+            }
+            None => {}
+        }
+    }
+
+    fn external_change_banner_ui(&mut self, ui: &mut egui::Ui) {
+        let status = self.doc().external_status;
+        if matches!(status, ExternalFileStatus::Synced) {
+            return;
+        }
+        if matches!(status, ExternalFileStatus::Deleted) && self.doc().deleted_banner_dismissed {
+            return;
+        }
+
+        let ctx = ui.ctx().clone();
+        let spec = theme::current(&ctx);
+        let dirty = self.doc().dirty;
+        let (accent_col, msg) = match status {
+            ExternalFileStatus::Synced => return,
+            ExternalFileStatus::Modified { .. } => {
+                let text = if dirty {
+                    "文件已被其他程序修改，当前文档有未保存的改动。"
+                } else {
+                    "文件已被其他程序修改。"
+                };
+                (spec.semantic.warn, text)
+            }
+            ExternalFileStatus::Deleted => (
+                spec.semantic.error,
+                "此文件已在磁盘上被删除或移走，保存将按原路径重新创建。",
+            ),
+        };
+
+        let frame_resp = egui::Frame::new()
+            .fill(spec.find_bar_bg)
+            .stroke(Stroke::new(1.0, spec.border))
+            .inner_margin(Margin::symmetric(12, 7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                    ui.label(egui::RichText::new("⚠").strong().color(accent_col));
+                    ui.label(egui::RichText::new(msg).color(spec.strong_fg));
+
+                    match status {
+                        ExternalFileStatus::Synced => {}
+                        ExternalFileStatus::Modified { disk } => {
+                            let reload_label = if dirty {
+                                "重新加载（放弃我的修改）"
+                            } else {
+                                "重新加载"
+                            };
+                            if ui.button(reload_label).clicked() {
+                                self.reload_doc_from_disk(&ctx, self.active, None, true);
+                            }
+                            if ui.button("保留我的版本").clicked() {
+                                let doc = self.doc_mut();
+                                doc.disk_state = Some(disk);
+                                doc.external_status = ExternalFileStatus::Synced;
+                                doc.dirty = true;
+                            }
+                            if ui.button("另存为…").clicked() {
+                                self.save_doc_as(self.active);
+                            }
+                        }
+                        ExternalFileStatus::Deleted => {
+                            if ui.button("保存（重新创建）").clicked() {
+                                self.save_doc(self.active);
+                            }
+                            if ui.button("另存为…").clicked() {
+                                self.save_doc_as(self.active);
+                            }
+                            if ui.small_button("×").on_hover_text("暂不提示").clicked() {
+                                self.doc_mut().deleted_banner_dismissed = true;
+                            }
+                        }
+                    }
+                });
+            });
+
+        let r = frame_resp.response.rect;
+        ui.painter().rect_filled(
+            Rect::from_min_max(r.min, pos2(r.left() + 3.0, r.max.y)),
+            0.0,
+            accent_col,
+        );
     }
 
     fn error_dialog(&mut self, ctx: &egui::Context) {
@@ -2806,6 +3224,16 @@ impl MdApp {
                                     true,
                                     0,
                                     None,
+                                    |_| {},
+                                );
+                                dialog::setting_toggle_row(
+                                    ui,
+                                    "toggle_auto_reload_external",
+                                    "外部修改时自动重新加载",
+                                    &mut self.settings.auto_reload_external,
+                                    true,
+                                    0,
+                                    Some("当文件被其他程序修改且当前无未保存改动时自动重载；关闭后改为在顶部提示询问"),
                                     |_| {},
                                 );
                                 if dialog::setting_toggle_row(
@@ -3299,10 +3727,11 @@ impl eframe::App for MdApp {
             winutil::bring_window_to_front(frame);
         }
 
-        // 从系统默认应用设置页切回时刷新文件关联状态
+        // 从系统默认应用设置页切回时刷新文件关联状态；同时对所有已打开文档做轻量磁盘检查
         let cur_focused = ctx.input(|i| i.focused);
         if cur_focused && !self.was_focused && self.shot.is_none() && self.bench.is_none() {
             self.refresh_file_assoc_status();
+            self.check_all_open_docs_disk(true);
         }
         self.was_focused = cur_focused;
 
@@ -3329,6 +3758,7 @@ impl eframe::App for MdApp {
         if let Some(e) = polled.error {
             self.error = Some(e);
         }
+        self.poll_disk_watch(ctx);
 
         let theme_before_input = self.settings.theme;
         self.handle_input(ctx);
@@ -3378,7 +3808,11 @@ impl eframe::App for MdApp {
         if self.sidebar.take_watcher_warning() {
             self.show_warn_notice("文件监听不可用，文件树不会自动刷新");
         }
-        self.sidebar.poll_watchers(ctx);
+        let changed_paths = self.sidebar.poll_watchers(ctx);
+        if self.shot.is_none() && self.bench.is_none() {
+            self.check_open_docs_matching_paths(&changed_paths);
+            self.poll_active_doc_timer(ctx);
+        }
 
         if self.settings.sidebar_open {
             let win_w = ctx.content_rect().width();
@@ -3510,6 +3944,8 @@ impl eframe::App for MdApp {
                     return;
                 }
 
+                self.external_change_banner_ui(ui);
+
                 if self.settings.mode != ViewMode::Preview {
                     let find_action = find::bar_ui(ui, &mut self.doc_mut().find);
                     if let Some(act) = find_action {
@@ -3563,6 +3999,7 @@ impl eframe::App for MdApp {
         self.confirm_dialog(ctx);
         self.decode_fallback_dialog(ctx);
         self.utf8_save_dialog(ctx);
+        self.overwrite_save_dialog(ctx);
         self.error_dialog(ctx);
         self.export_dialog_window(ctx);
         dialog::paint_backdrop_and_sync_layers(ctx, self.settings_open, self.shortcuts_ui.open);
@@ -3670,6 +4107,38 @@ mod tests {
         assert_eq!(new_doc.encoding(), TextEncoding::Utf8);
         assert!(!new_doc.has_bom());
         assert_eq!(new_doc.line_ending(), LineEnding::Lf);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_read_preserves_encoding_bom_and_line_ending() {
+        let dir = std::env::temp_dir().join(format!("thundermd_app_reload_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let p = dir.join("gbk_reload.md");
+        let (v1, _, _) = encoding_rs::GBK.encode("# 初始标题\r\n第一版\r\n");
+        std::fs::write(&p, &v1).unwrap();
+        let doc = match MdApp::read_doc_from_disk(&p) {
+            Ok(d) => d,
+            Err(_) => panic!("failed to read initial GBK file"),
+        };
+        let state1 = doc.disk_state.expect("disk_state should be populated on read");
+        assert_eq!(doc.encoding(), TextEncoding::Gbk);
+        assert_eq!(doc.line_ending(), LineEnding::CrLf);
+
+        let (v2, _, _) = encoding_rs::GBK.encode("# 外部修改后标题\r\n第二版内容\r\n");
+        std::fs::write(&p, &v2).unwrap();
+        let (decoded2, state2) = match MdApp::read_decoded_with_state(&p) {
+            Ok(pair) => pair,
+            Err(_) => panic!("failed to reload GBK file"),
+        };
+        assert_eq!(decoded2.encoding, TextEncoding::Gbk);
+        assert!(!decoded2.has_bom);
+        assert_eq!(decoded2.line_ending, LineEnding::CrLf);
+        assert_eq!(decoded2.text, "# 外部修改后标题\n第二版内容\n");
+        assert_ne!(state2.content_hash, state1.content_hash);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

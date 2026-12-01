@@ -96,9 +96,41 @@ pub fn show(
 
                 for (i, doc) in docs.iter().enumerate() {
                     let is_active = i == active;
+                    let is_deleted = doc.is_externally_deleted();
                     let text_font = if is_active { active_font.clone() } else { font.clone() };
-                    let fg = if is_active { tc.active_fg } else { tc.idle_fg };
-                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(titles[i].clone(), text_font, fg));
+                    let fg = if is_deleted {
+                        if is_active { tc.deleted_active_fg } else { tc.deleted_idle_fg }
+                    } else if is_active {
+                        tc.active_fg
+                    } else {
+                        tc.idle_fg
+                    };
+                    let galley = if is_deleted {
+                        let mut job = egui::text::LayoutJob::default();
+                        job.wrap.max_width = f32::INFINITY;
+                        job.append(
+                            &titles[i],
+                            0.0,
+                            egui::TextFormat {
+                                font_id: text_font,
+                                color: fg,
+                                strikethrough: Stroke::new(1.2, fg),
+                                ..Default::default()
+                            },
+                        );
+                        job.append(
+                            " (已删除)",
+                            0.0,
+                            egui::TextFormat {
+                                font_id: FontId::proportional((CHROME.tab_font_size - 1.5).max(10.0)),
+                                color: fg,
+                                ..Default::default()
+                            },
+                        );
+                        ui.fonts_mut(|f| f.layout_job(job))
+                    } else {
+                        ui.fonts_mut(|f| f.layout_no_wrap(titles[i].clone(), text_font, fg))
+                    };
                     let dot_extra = if doc.dirty {
                         CHROME.tab_dirty_dot_radius * 2.0 + CHROME.tab_dirty_dot_gap
                     } else {
@@ -190,7 +222,14 @@ pub fn show(
                     );
 
                     if let Some(p) = &doc.path {
-                        title_resp.clone().on_hover_text(p.display().to_string());
+                        if is_deleted {
+                            title_resp.clone().on_hover_text(format!(
+                                "{}\n文件已在磁盘上被删除或移走（保存将按原路径重新创建）",
+                                p.display()
+                            ));
+                        } else {
+                            title_resp.clone().on_hover_text(p.display().to_string());
+                        }
                     }
 
                     if close_resp.clicked() || close_resp.middle_clicked() || title_resp.middle_clicked() {
