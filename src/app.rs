@@ -720,16 +720,38 @@ impl MdApp {
             .as_deref()
             .zip(path.parent())
             .map(|(old_base, new_base)| crate::import::rewrite_relative_image_paths(&self.docs[idx].text, old_base, new_base));
-        let effective_text = rebased.as_deref().unwrap_or(&self.docs[idx].text);
+        let new_base = path.parent().filter(|p| !p.as_os_str().is_empty());
+        let migration = new_base.map(|dir| {
+            let after_rebase = rebased.as_deref().unwrap_or(&self.docs[idx].text);
+            crate::assets::migrate_temp_assets_default(after_rebase, dir)
+        });
+        let (bytes_res, next_text, migrated_pairs, failed_assets) = {
+            let effective_text = migration
+                .as_ref()
+                .map(|m| m.text.as_str())
+                .or(rebased.as_deref())
+                .unwrap_or(&self.docs[idx].text);
+            let res = encoding::encode_text_bytes(
+                effective_text,
+                self.docs[idx].encoding,
+                self.docs[idx].has_bom,
+                self.docs[idx].line_ending,
+            );
+            let (migrated_pairs, failed_assets, mig_text) = match migration {
+                Some(m) => (m.migrated, m.failed, Some(m.text)),
+                None => (Vec::new(), Vec::new(), None),
+            };
+            (res, mig_text.or(rebased), migrated_pairs, failed_assets)
+        };
 
-        let bytes = match encoding::encode_text_bytes(
-            effective_text,
-            self.docs[idx].encoding,
-            self.docs[idx].has_bom,
-            self.docs[idx].line_ending,
-        ) {
+        let bytes = match bytes_res {
             Ok(b) => b,
             Err(EncodeError::Unmappable { encoding }) => {
+                if let Some(dir) = new_base
+                    && !migrated_pairs.is_empty()
+                {
+                    crate::assets::rollback_migrated_assets(&migrated_pairs, dir);
+                }
                 self.pending_utf8_save = Some(PendingUtf8Save {
                     doc_uid: self.docs[idx].uid,
                     path,
@@ -743,11 +765,12 @@ impl MdApp {
         match file_io::atomic_write(&path, &bytes) {
             Ok(()) => {
                 self.docs[idx].base_dir_hint = None;
-                if let Some(new_text) = rebased
+                if let Some(new_text) = next_text
                     && new_text != self.docs[idx].text
                 {
                     self.docs[idx].text = new_text;
                     self.docs[idx].bump_version();
+                    self.docs[idx].find.invalidate();
                 }
                 self.settings.record_recent_file(&path);
                 let new_state = disk_watch::disk_state_after_write(&path, &bytes);
@@ -760,9 +783,17 @@ impl MdApp {
                 self.docs[idx].external_status = ExternalFileStatus::Synced;
                 self.docs[idx].deleted_banner_dismissed = false;
                 self.backup.enqueue_delete(saved_uid);
+                if let Some(warn) = crate::assets::format_migration_warning(&failed_assets) {
+                    self.show_warn_notice(warn);
+                }
                 true
             }
             Err(e) => {
+                if let Some(dir) = new_base
+                    && !migrated_pairs.is_empty()
+                {
+                    crate::assets::rollback_migrated_assets(&migrated_pairs, dir);
+                }
                 self.error = Some(format!("保存失败：{}\n{e}", path.display()));
                 false
             }
@@ -1416,8 +1447,11 @@ impl MdApp {
         }
     }
 
-    fn insert_from_manual(&mut self, ctx: &egui::Context, code: &str, mode: InsertMode) {
-        let target_idx = self
+    fn ensure_editable_doc_idx(&mut self) -> usize {
+        if !self.docs.is_empty() && !self.doc().is_special() {
+            return self.active;
+        }
+        let idx = self
             .last_doc_uid
             .and_then(|uid| self.idx_by_uid(uid))
             .filter(|&i| !self.docs[i].is_special())
@@ -1431,10 +1465,15 @@ impl MdApp {
                     self.docs.len() - 1
                 }
             });
+        self.active = idx;
+        idx
+    }
+
+    fn insert_from_manual(&mut self, ctx: &egui::Context, code: &str, mode: InsertMode) {
+        let target_idx = self.ensure_editable_doc_idx();
         if self.settings.mode == ViewMode::Preview {
             self.settings.mode = ViewMode::Split;
         }
-        self.active = target_idx;
         let sel = editor::current_selection_chars(ctx, self.docs[target_idx].uid, &self.docs[target_idx].text);
         let patch = manual::build_insert_patch(&self.docs[target_idx].text, sel, code, mode);
         let cur_chars = patch.new_sel_chars.start;
@@ -1639,33 +1678,97 @@ impl MdApp {
             self.run_command(ctx, cmd);
         }
 
-        // 拖放文件或文件夹（支持一次拖入多个：.md 打开、.html 导入、文件夹设为工作目录）
+        // 拖放文件或文件夹（支持一次拖入多个：图片/音视频插入光标处、文档打开、.html 导入、文件夹设为工作目录）
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect()
         });
-        for p in dropped {
-            if p.is_dir() {
-                self.settings.workspace_folder = Some(winutil::clean_path(&p));
-                self.settings.sidebar_open = true;
-                self.settings.sidebar_tab = SidebarTab::Files;
-            } else if p
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
-            {
-                let src = winutil::clean_path(&p);
-                self.jobs.spawn(ctx.clone(), move || match crate::import::import_html_file(&src) {
-                    Ok(doc) => crate::jobs::JobResult::ImportDone(doc),
-                    Err(e) => crate::jobs::JobResult::Failed(e),
-                });
-            } else {
-                self.open_file(p);
-            }
+        if !dropped.is_empty() {
+            self.handle_dropped_files(ctx, dropped);
         }
 
         // 关闭窗口时若有未保存文档，拦截并弹窗确认
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.docs.iter().any(|d| d.dirty) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(ConfirmAction::Quit);
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context, dropped: Vec<PathBuf>) {
+        use crate::assets::{AssetKind, DropFileKind};
+
+        let mut dirs = Vec::new();
+        let mut htmls = Vec::new();
+        let mut text_docs = Vec::new();
+        let mut asset_files: Vec<(AssetKind, PathBuf)> = Vec::new();
+        let mut unsupported_names = Vec::new();
+
+        for p in dropped {
+            match crate::assets::classify_drop_file(&p, p.is_dir()) {
+                DropFileKind::Directory => dirs.push(p),
+                DropFileKind::Html => htmls.push(p),
+                DropFileKind::Asset(kind) => asset_files.push((kind, p)),
+                DropFileKind::TextDocument => text_docs.push(p),
+                DropFileKind::Unsupported => {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| p.display().to_string());
+                    unsupported_names.push(name);
+                }
+            }
+        }
+
+        let mut copy_errors = Vec::new();
+        if !asset_files.is_empty() {
+            let target_idx = self.ensure_editable_doc_idx();
+            let base_dir = self.docs[target_idx].base_dir().map(Path::to_path_buf);
+            let temp_dir = crate::assets::temp_assets_dir();
+            let mut snippets = Vec::with_capacity(asset_files.len());
+
+            for (kind, p) in asset_files {
+                match crate::assets::stage_asset_file(&p, base_dir.as_deref(), &temp_dir) {
+                    Ok(url) => snippets.push(crate::assets::format_asset_markdown(kind, &p, &url)),
+                    Err(e) => copy_errors.push(e),
+                }
+            }
+
+            if !snippets.is_empty() {
+                let insertion = snippets.join("\n");
+                editor::insert_text(ctx, &mut self.docs[target_idx], &insertion);
+                if self.settings.mode != ViewMode::Preview {
+                    let ed_id = editor::editor_id(self.docs[target_idx].uid);
+                    ctx.memory_mut(|m| m.request_focus(ed_id));
+                }
+                self.last_doc_uid = Some(self.docs[target_idx].uid);
+            }
+        }
+
+        for dir in dirs {
+            self.settings.workspace_folder = Some(winutil::clean_path(&dir));
+            self.settings.sidebar_open = true;
+            self.settings.sidebar_tab = SidebarTab::Files;
+        }
+        for html in htmls {
+            let src = winutil::clean_path(&html);
+            self.jobs.spawn(ctx.clone(), move || match crate::import::import_html_file(&src) {
+                Ok(doc) => crate::jobs::JobResult::ImportDone(doc),
+                Err(e) => crate::jobs::JobResult::Failed(e),
+            });
+        }
+        for doc_path in text_docs {
+            self.open_file(doc_path);
+        }
+
+        let mut warnings = Vec::new();
+        if let Some(msg) = crate::assets::format_unsupported_files_notice(&unsupported_names) {
+            warnings.push(msg);
+        }
+        if !copy_errors.is_empty() {
+            warnings.push(format!("部分媒体文件插入失败：{}", copy_errors.join("；")));
+        }
+        if !warnings.is_empty() {
+            self.show_warn_notice(warnings.join("；"));
         }
     }
 

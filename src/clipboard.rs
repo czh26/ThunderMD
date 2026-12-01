@@ -81,7 +81,7 @@ pub fn save_rgba_image(
 ) -> Result<(PathBuf, String), String> {
     let assets_dir = match base_dir {
         Some(dir) => dir.join("assets"),
-        None => std::env::temp_dir().join("thundermd_assets"),
+        None => crate::assets::temp_assets_dir(),
     };
     std::fs::create_dir_all(&assets_dir).map_err(|e| format!("创建图片目录失败：{e}"))?;
 
@@ -112,7 +112,7 @@ pub fn save_rgba_image(
     let md_url = if base_dir.is_some() {
         format!("assets/{file_name}")
     } else {
-        full_path.to_string_lossy().replace('\\', "/")
+        crate::assets::percent_encode_md_url(&full_path.to_string_lossy().replace('\\', "/"))
     };
     Ok((full_path, md_url))
 }
