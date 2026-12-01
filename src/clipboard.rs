@@ -123,6 +123,40 @@ pub fn get_and_save_image(base_dir: Option<&Path>) -> Option<(PathBuf, String)> 
     save_rgba_image(img.width, img.height, &img.bytes, base_dir).ok()
 }
 
+/// 读取剪贴板中的文件路径列表（Windows `CF_HDROP`，如在资源管理器中复制的图片或媒体文件）。
+pub fn get_file_list() -> Option<Vec<PathBuf>> {
+    let mut cb = arboard::Clipboard::new().ok()?;
+    let files = cb.get().file_list().ok()?;
+    if files.is_empty() { None } else { Some(files) }
+}
+
+/// 将剪贴板文件列表中的图片与音视频原样复制到 `assets/`（或临时目录），返回待插入的 Markdown 文本。
+///
+/// 直接复制原文件而不经过 RGBA 解码再编码，从而保留 GIF 动画及原始格式。
+pub fn stage_clipboard_files(files: &[PathBuf], base_dir: Option<&Path>, temp_dir: &Path) -> Option<String> {
+    use crate::assets::{DropFileKind, classify_drop_file, format_asset_markdown, stage_asset_file};
+
+    let mut snippets = Vec::new();
+    for p in files {
+        if !p.is_file() {
+            continue;
+        }
+        let DropFileKind::Asset(kind) = classify_drop_file(p, false) else {
+            continue;
+        };
+        if let Ok(url) = stage_asset_file(p, base_dir, temp_dir) {
+            snippets.push(format_asset_markdown(kind, p, &url));
+        }
+    }
+    (!snippets.is_empty()).then(|| snippets.join("\n"))
+}
+
+/// 读取剪贴板中的文件列表（`CF_HDROP`），将其中的图片/音视频原样落盘并生成 Markdown 片段。
+pub fn get_and_stage_file_list(base_dir: Option<&Path>) -> Option<String> {
+    let files = get_file_list()?;
+    stage_clipboard_files(&files, base_dir, &crate::assets::temp_assets_dir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +198,45 @@ mod tests {
         assert_eq!(&bytes[..4], b"\x89PNG");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn stage_clipboard_files_preserves_raw_gif_and_ignores_non_assets() {
+        let root = std::env::temp_dir().join(format!("thundermd_clip_hdrop_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src_dir = root.join("src");
+        let doc_dir = root.join("doc");
+        let temp_dir = root.join("temp_assets");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&doc_dir).unwrap();
+
+        // 构造包含多帧控制块特征字节的合成 GIF89a 文件，验证不会转码成 PNG
+        let gif_bytes = b"GIF89a\x02\x00\x02\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00!\xf9\x04\x04\x0a\x00\x00\x00,\x00\x00\x00\x00\x02\x00\x02\x00\x00\x02\x02\x44\x01\x00!\xf9\x04\x04\x0a\x00\x00\x00;\x00";
+        let gif_path = src_dir.join("anim.gif");
+        let png_path = src_dir.join("icon.png");
+        let txt_path = src_dir.join("note.txt");
+        std::fs::write(&gif_path, gif_bytes).unwrap();
+        std::fs::write(&png_path, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(&txt_path, b"hello").unwrap();
+
+        // 1. 仅有非媒体文件时返回 None
+        assert_eq!(stage_clipboard_files(&[txt_path.clone()], Some(&doc_dir), &temp_dir), None);
+
+        // 2. 已保存文档：复制原 GIF 与 PNG 到 assets/，忽略文本文件，保留原始字节
+        let md_saved = stage_clipboard_files(
+            &[gif_path.clone(), txt_path.clone(), png_path.clone()],
+            Some(&doc_dir),
+            &temp_dir,
+        )
+        .unwrap();
+        assert_eq!(md_saved, "![anim](assets/anim.gif)\n![icon](assets/icon.png)");
+        assert_eq!(std::fs::read(doc_dir.join("assets").join("anim.gif")).unwrap(), gif_bytes);
+
+        // 3. 未保存文档：复制原 GIF 到 temp_dir，保留原始字节
+        let md_unsaved = stage_clipboard_files(&[gif_path], None, &temp_dir).unwrap();
+        assert!(md_unsaved.starts_with("![anim](") && md_unsaved.ends_with("/anim.gif)"));
+        assert_eq!(std::fs::read(temp_dir.join("anim.gif")).unwrap(), gif_bytes);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

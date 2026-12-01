@@ -133,7 +133,7 @@ pub fn insert_text(ctx: &egui::Context, doc: &mut Document, insertion: &str) {
     });
 }
 
-/// 智能粘贴：优先尝试网页 HTML 转 Markdown，其次剪贴板图像落盘为 `assets/*.png`，最后纯文本。
+/// 智能粘贴：优先处理剪贴板文件列表（`CF_HDROP` 原文件复制，保留 GIF 动画），其次网页 HTML 转 Markdown、剪贴板图像落盘为 `assets/*.png`，最后纯文本。
 pub fn smart_paste(
     ctx: &egui::Context,
     doc: &mut Document,
@@ -141,6 +141,12 @@ pub fn smart_paste(
     paste_html_as_md: bool,
     base_dir: Option<&Path>,
 ) -> bool {
+    if fallback_text.is_none_or(str::is_empty)
+        && let Some(md) = clipboard::get_and_stage_file_list(base_dir)
+    {
+        insert_text(ctx, doc, &md);
+        return true;
+    }
     if paste_html_as_md
         && let Some(html) = clipboard::get_html()
     {
@@ -433,7 +439,9 @@ fn process_pre_events(ctx: &egui::Context, doc: &mut Document, cfg: &EditorConfi
                 consumed = true;
             }
             Event::PasteImage(img) => {
-                if let Ok((_, url)) =
+                if let Some(md) = clipboard::get_and_stage_file_list(cfg.base_dir.as_deref()) {
+                    insert_text(ctx, doc, &md);
+                } else if let Ok((_, url)) =
                     clipboard::save_rgba_image(img.width(), img.height(), img.as_raw(), cfg.base_dir.as_deref())
                 {
                     insert_text(ctx, doc, &format!("![]({url})"));

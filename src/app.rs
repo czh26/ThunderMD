@@ -1635,7 +1635,53 @@ impl MdApp {
 
     // ---------- 输入处理 ----------
 
+    fn translate_clipboard_shortcuts(&self, ctx: &egui::Context) {
+        let editor_focused = !self.doc().is_special()
+            && !self.settings_open
+            && !self.shortcuts_ui.open
+            && !self.recovery_dialog_open
+            && self.confirm.is_none()
+            && self.error.is_none()
+            && !self.export_dialog_open
+            && self.pending_decode_fallback.is_empty()
+            && self.pending_utf8_save.is_none()
+            && self.pending_overwrite_save.is_none()
+            && ctx.memory(|m| m.has_focus(editor::editor_id(self.doc().uid)));
+
+        ctx.input_mut(|i| {
+            let old = std::mem::take(&mut i.events);
+            let mut next = Vec::with_capacity(old.len());
+            for ev in old {
+                match &ev {
+                    egui::Event::Key { key, pressed: true, modifiers, .. }
+                        if *key == egui::Key::Cut || (modifiers.command_only() && *key == egui::Key::X) =>
+                    {
+                        next.push(egui::Event::Cut);
+                    }
+                    egui::Event::Key { key, pressed: true, modifiers, .. }
+                        if *key == egui::Key::Copy || (modifiers.command_only() && *key == egui::Key::C) =>
+                    {
+                        next.push(egui::Event::Copy);
+                    }
+                    egui::Event::Key { key, pressed: true, modifiers, .. }
+                        if *key == egui::Key::Paste || (modifiers.command_only() && *key == egui::Key::V) =>
+                    {
+                        if let Some(text) = crate::clipboard::get_text() {
+                            next.push(egui::Event::Paste(text.replace("\r\n", "\n")));
+                        } else if editor_focused {
+                            // 资源管理器复制文件（仅含 CF_HDROP、无文本）或纯图片剪贴板时触发 smart_paste
+                            next.push(egui::Event::Paste(String::new()));
+                        }
+                    }
+                    _ => next.push(ev),
+                }
+            }
+            i.events = next;
+        });
+    }
+
     fn handle_input(&mut self, ctx: &egui::Context) {
+        self.translate_clipboard_shortcuts(ctx);
         if self.shortcuts_ui.capture_input(ctx, &mut self.keymap) {
             return;
         }

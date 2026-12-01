@@ -203,6 +203,7 @@ fn main() -> eframe::Result {
             .with_drag_and_drop(true),
         persist_window: !is_automated,
         persistence_path: is_automated.then(|| std::env::temp_dir().join("thundermd_test_isolated.ron")),
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     eframe::run_native(
