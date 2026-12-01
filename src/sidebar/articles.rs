@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::SystemTime;
 
 const MAX_READ_BYTES: u64 = 8192;
@@ -30,11 +30,13 @@ pub enum SortMode {
     TitleAsc,
 }
 
+type ArticleCacheMap = HashMap<PathBuf, (SystemTime, Arc<ArticleItem>)>;
+
 #[derive(Default)]
 pub struct ArticlesState {
     pub root: Option<PathBuf>,
-    cache: HashMap<PathBuf, (SystemTime, ArticleItem)>,
-    items: Vec<ArticleItem>,
+    cache: Arc<ArticleCacheMap>,
+    items: Vec<Arc<ArticleItem>>,
     search: String,
     sort: SortMode,
     scan_rx: Option<mpsc::Receiver<ScanOutput>>,
@@ -43,8 +45,9 @@ pub struct ArticlesState {
 
 struct ScanOutput {
     root: PathBuf,
-    cache: HashMap<PathBuf, (SystemTime, ArticleItem)>,
-    items: Vec<ArticleItem>,
+    cache: Arc<ArticleCacheMap>,
+    items: Vec<Arc<ArticleItem>>,
+    sorted_by: SortMode,
 }
 
 pub enum ArticlesAction {
@@ -143,8 +146,8 @@ fn read_article_head(path: &Path, root: &Path, modified: SystemTime) -> Option<A
 fn walk_articles(
     dir: &Path,
     root: &Path,
-    prev: &HashMap<PathBuf, (SystemTime, ArticleItem)>,
-    out_cache: &mut HashMap<PathBuf, (SystemTime, ArticleItem)>,
+    prev: &ArticleCacheMap,
+    out_cache: &mut ArticleCacheMap,
 ) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
@@ -162,22 +165,35 @@ fn walk_articles(
             if let Some((cached_m, item)) = prev.get(&clean)
                 && *cached_m == mtime
             {
-                out_cache.insert(clean, (*cached_m, item.clone()));
+                out_cache.insert(clean, (*cached_m, Arc::clone(item)));
             } else if let Some(item) = read_article_head(&clean, root, mtime) {
-                out_cache.insert(clean, (mtime, item));
+                out_cache.insert(clean, (mtime, Arc::new(item)));
             }
         }
     }
 }
 
+fn sort_items_slice(items: &mut [Arc<ArticleItem>], sort: SortMode) {
+    match sort {
+        SortMode::ModifiedDesc => items.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| natural_cmp(&a.title, &b.title))),
+        SortMode::TitleAsc => items.sort_by(|a, b| natural_cmp(&a.title, &b.title)),
+    }
+}
+
 impl ArticlesState {
+    pub fn has_article_under(&self, prefix: &Path) -> bool {
+        self.cache
+            .keys()
+            .any(|p| crate::sidebar::files::path_starts_with_ci(p, prefix))
+    }
+
     pub fn set_root(&mut self, ctx: &egui::Context, root: Option<&Path>) {
         let clean = root.map(winutil::clean_path);
         if self.root == clean {
             return;
         }
         self.root = clean;
-        self.cache.clear();
+        self.cache = Arc::new(HashMap::new());
         self.items.clear();
         self.scan_rx = None;
         self.rescan_pending = false;
@@ -190,15 +206,23 @@ impl ArticlesState {
             self.rescan_pending = true;
             return;
         }
-        let prev = self.cache.clone();
+        let prev = Arc::clone(&self.cache);
+        let sort_mode = self.sort;
         let ctx2 = ctx.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let scan_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut next_cache = HashMap::new();
+                let mut next_cache = HashMap::with_capacity(prev.len());
                 walk_articles(&root, &root, &prev, &mut next_cache);
-                let items: Vec<ArticleItem> = next_cache.values().map(|(_, it)| it.clone()).collect();
-                ScanOutput { root, cache: next_cache, items }
+                let mut items: Vec<Arc<ArticleItem>> =
+                    next_cache.values().map(|(_, it)| Arc::clone(it)).collect();
+                sort_items_slice(&mut items, sort_mode);
+                ScanOutput {
+                    root,
+                    cache: Arc::new(next_cache),
+                    items,
+                    sorted_by: sort_mode,
+                }
             }));
             if let Ok(out) = scan_res {
                 let _ = tx.send(out);
@@ -206,6 +230,11 @@ impl ArticlesState {
             ctx2.request_repaint();
         });
         self.scan_rx = Some(rx);
+    }
+
+    #[cfg(test)]
+    pub fn is_scanning(&self) -> bool {
+        self.scan_rx.is_some()
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
@@ -216,7 +245,9 @@ impl ArticlesState {
                     if self.root.as_ref() == Some(&out.root) {
                         self.cache = out.cache;
                         self.items = out.items;
-                        self.sort_items();
+                        if out.sorted_by != self.sort {
+                            self.sort_items();
+                        }
                     }
                     if self.rescan_pending {
                         self.rescan_pending = false;
@@ -233,10 +264,7 @@ impl ArticlesState {
     }
 
     fn sort_items(&mut self) {
-        match self.sort {
-            SortMode::ModifiedDesc => self.items.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| natural_cmp(&a.title, &b.title))),
-            SortMode::TitleAsc => self.items.sort_by(|a, b| natural_cmp(&a.title, &b.title)),
-        }
+        sort_items_slice(&mut self.items, self.sort);
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, active_path: Option<&Path>) -> Option<ArticlesAction> {
@@ -369,5 +397,47 @@ mod tests {
         state.poll(&egui::Context::default());
         assert!(state.scan_rx.is_none());
         assert!(!state.rescan_pending);
+    }
+
+    #[test]
+    fn rescan_reuses_unchanged_arc_article_items() {
+        let root = std::env::temp_dir().join(format!("thundermd_articles_arc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let a = root.join("alpha.md");
+        let b = root.join("beta.md");
+        std::fs::write(&a, "# Alpha\n\n第一篇").unwrap();
+        std::fs::write(&b, "# Beta\n\n第二篇").unwrap();
+
+        let ctx = egui::Context::default();
+        let mut state = ArticlesState::default();
+        state.set_root(&ctx, Some(&root));
+        while state.is_scanning() {
+            state.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(state.items.len(), 2);
+        let alpha_1 = state
+            .items
+            .iter()
+            .find(|it| it.title == "Alpha")
+            .map(Arc::clone)
+            .unwrap();
+
+        // 不改文件内容直接二次扫描，应复用同一个 Arc<ArticleItem>
+        state.trigger_scan(&ctx);
+        while state.is_scanning() {
+            state.poll(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let alpha_2 = state
+            .items
+            .iter()
+            .find(|it| it.title == "Alpha")
+            .map(Arc::clone)
+            .unwrap();
+        assert!(Arc::ptr_eq(&alpha_1, &alpha_2));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

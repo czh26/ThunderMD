@@ -13,7 +13,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
+
+static FONT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+pub fn font_generation() -> u64 {
+    FONT_GENERATION.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug)]
 pub struct FontFaceLoc {
@@ -728,6 +735,7 @@ pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: 
     fonts.families.insert(FontFamily::Name("code".into()), code);
 
     ctx.set_fonts(fonts);
+    FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
 #[cfg(test)]

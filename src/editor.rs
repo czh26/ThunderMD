@@ -133,13 +133,14 @@ pub fn insert_text(ctx: &egui::Context, doc: &mut Document, insertion: &str) {
     });
 }
 
-/// 智能粘贴：优先处理剪贴板文件列表（`CF_HDROP` 原文件复制，保留 GIF 动画），其次网页 HTML 转 Markdown、剪贴板图像落盘为 `assets/*.png`，最后纯文本。
+/// 智能粘贴：优先处理剪贴板文件列表（`CF_HDROP` 原文件复制，保留 GIF 动画），其次网页 HTML 转 Markdown、剪贴板图像异步落盘为 `assets/*.png`，最后纯文本。
 pub fn smart_paste(
     ctx: &egui::Context,
     doc: &mut Document,
     fallback_text: Option<&str>,
     paste_html_as_md: bool,
     base_dir: Option<&Path>,
+    pending_images: &mut Vec<clipboard::PendingPasteImage>,
 ) -> bool {
     if fallback_text.is_none_or(str::is_empty)
         && let Some(md) = clipboard::get_and_stage_file_list(base_dir)
@@ -157,9 +158,10 @@ pub fn smart_paste(
         }
     }
     if fallback_text.is_none_or(str::is_empty)
-        && let Some((_, url)) = clipboard::get_and_save_image(base_dir)
+        && let Some(pending) = clipboard::get_clipboard_image(base_dir)
     {
-        insert_text(ctx, doc, &format!("![]({url})"));
+        insert_text(ctx, doc, &format!("![]({})", pending.md_url));
+        pending_images.push(pending);
         return true;
     }
     if let Some(txt) = fallback_text.filter(|s| !s.is_empty()).map(str::to_owned).or_else(clipboard::get_text) {
@@ -412,6 +414,11 @@ pub struct EditorConfig {
     pub base_dir: Option<PathBuf>,
 }
 
+pub struct EditorOutput {
+    pub command: Option<Command>,
+    pub pending_images: Vec<clipboard::PendingPasteImage>,
+}
+
 #[derive(Clone, Copy)]
 enum ContextAction {
     Cut,
@@ -420,7 +427,12 @@ enum ContextAction {
     Cmd(Command),
 }
 
-fn process_pre_events(ctx: &egui::Context, doc: &mut Document, cfg: &EditorConfig) {
+fn process_pre_events(
+    ctx: &egui::Context,
+    doc: &mut Document,
+    cfg: &EditorConfig,
+    pending_images: &mut Vec<clipboard::PendingPasteImage>,
+) {
     let id = editor_id(doc.uid);
     if !ctx.memory(|m| m.has_focus(id)) {
         return;
@@ -435,16 +447,27 @@ fn process_pre_events(ctx: &egui::Context, doc: &mut Document, cfg: &EditorConfi
         let mut consumed = false;
         match &events[i] {
             Event::Paste(s) => {
-                smart_paste(ctx, doc, Some(s), cfg.paste_html_as_md, cfg.base_dir.as_deref());
+                smart_paste(
+                    ctx,
+                    doc,
+                    Some(s),
+                    cfg.paste_html_as_md,
+                    cfg.base_dir.as_deref(),
+                    pending_images,
+                );
                 consumed = true;
             }
             Event::PasteImage(img) => {
                 if let Some(md) = clipboard::get_and_stage_file_list(cfg.base_dir.as_deref()) {
                     insert_text(ctx, doc, &md);
-                } else if let Ok((_, url)) =
-                    clipboard::save_rgba_image(img.width(), img.height(), img.as_raw(), cfg.base_dir.as_deref())
-                {
-                    insert_text(ctx, doc, &format!("![]({url})"));
+                } else if let Ok(pending) = clipboard::prepare_rgba_image(
+                    img.width(),
+                    img.height(),
+                    img.as_raw().to_vec(),
+                    cfg.base_dir.as_deref(),
+                ) {
+                    insert_text(ctx, doc, &format!("![]({})", pending.md_url));
+                    pending_images.push(pending);
                 }
                 consumed = true;
             }
@@ -516,9 +539,10 @@ fn process_pre_events(ctx: &egui::Context, doc: &mut Document, cfg: &EditorConfi
     ctx.data_mut(|d| d.insert_temp(ime_id, composing));
 }
 
-pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Option<Command> {
+pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> EditorOutput {
     let ctx = ui.ctx().clone();
-    process_pre_events(&ctx, doc, cfg);
+    let mut pending_images = Vec::new();
+    process_pre_events(&ctx, doc, cfg, &mut pending_images);
 
     let id = editor_id(doc.uid);
     let mut scroll_target_char: Option<usize> = None;
@@ -554,30 +578,22 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Option
 
     {
         let Document { text, hl, find, .. } = doc;
-        let find_synced = find.open && find.is_synced_with(version) && !find.matches.is_empty();
-        let find_text_sig = find_synced.then(|| {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            std::hash::Hash::hash(text.as_bytes(), &mut h);
-            (text.len(), std::hash::Hasher::finish(&h))
-        });
+        let find_synced = find.open
+            && find.is_synced_with(version)
+            && !find.matches.is_empty()
+            && text.len() == find.cached_text_len();
+        let mut layouter_calls = 0usize;
 
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
             let s = buf.as_str();
-            let overlay = find_text_sig.and_then(|(orig_len, orig_hash)| {
-                if s.len() != orig_len {
-                    return None;
-                }
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                std::hash::Hash::hash(s.as_bytes(), &mut h);
-                (std::hash::Hasher::finish(&h) == orig_hash).then_some(FindOverlay {
-                    matches: find.matches.as_slice(),
-                    current: Some(find.current),
-                    key: find.overlay_key,
-                })
+            let mid_frame_mutated = layouter_calls > 0;
+            layouter_calls += 1;
+            let overlay = (!mid_frame_mutated && find_synced && s.len() == find.cached_text_len()).then_some(FindOverlay {
+                matches: find.matches.as_slice(),
+                current: Some(find.current),
+                key: find.overlay_key,
             });
-            let mut job = hl.highlight(version, s, theme_id, &font_id, overlay);
-            job.wrap.max_width = wrap_width;
-            ui.fonts_mut(|f| f.layout_job(job))
+            hl.layout_galley(ui, version, s, theme_id, &font_id, wrap_width, overlay, mid_frame_mutated)
         };
 
         egui::ScrollArea::vertical()
@@ -698,14 +714,21 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Option
                 }
             }
             ContextAction::Paste => {
-                smart_paste(&ctx, doc, None, cfg.paste_html_as_md, cfg.base_dir.as_deref());
+                smart_paste(
+                    &ctx,
+                    doc,
+                    None,
+                    cfg.paste_html_as_md,
+                    cfg.base_dir.as_deref(),
+                    &mut pending_images,
+                );
             }
             ContextAction::Cmd(c) => command = Some(c),
         }
         ctx.memory_mut(|m| m.request_focus(id));
     }
 
-    command
+    EditorOutput { command, pending_images }
 }
 
 #[cfg(test)]

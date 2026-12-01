@@ -30,6 +30,7 @@ pub struct FindState {
     pub focus_query: bool,
     last_edit: Option<Instant>,
     cached_key: Option<(u64, QuerySpec)>,
+    cached_text_len: usize,
     pub matches: Vec<Range<usize>>,
     pub error: Option<String>,
     pub overlay_key: u64,
@@ -62,6 +63,10 @@ impl FindState {
 
     pub fn is_synced_with(&self, doc_version: u64) -> bool {
         self.cached_key.as_ref().is_some_and(|(v, _)| *v == doc_version)
+    }
+
+    pub fn cached_text_len(&self) -> usize {
+        self.cached_text_len
     }
 
     /// 根据文档版本号与防抖状态更新匹配结果；`immediate == true` 时立即重算。
@@ -104,6 +109,7 @@ impl FindState {
         (doc_version, &spec, self.matches.len()).hash(&mut h);
         self.overlay_key = h.finish();
         self.cached_key = Some((doc_version, spec));
+        self.cached_text_len = text.len();
     }
 
     pub fn current_range(&self) -> Option<Range<usize>> {

@@ -1,7 +1,20 @@
 //! 系统剪贴板读写与图片粘贴落盘（基于 arboard）。
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static PASTE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug)]
+pub struct PendingPasteImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub full_path: PathBuf,
+    pub md_url: String,
+}
 
 /// 从 Windows CF_HTML 数据中截取 `StartFragment` 到 `EndFragment` 之间的 HTML 片段。
 ///
@@ -72,55 +85,92 @@ pub fn set_html(html: &str, alt_text: &str) -> Result<(), String> {
         .map_err(|e| format!("写入 HTML 剪贴板失败：{e}"))
 }
 
-/// 将 RGBA 像素缓冲区保存为 PNG 文件，返回 `(完整路径, 用于 Markdown 的图片链接)`。
-pub fn save_rgba_image(
+/// 为 RGBA 像素缓冲区预先分配唯一目标文件名与 Markdown 链接（不做 PNG 编码与写盘）。
+pub fn prepare_rgba_image(
     width: usize,
     height: usize,
-    rgba: &[u8],
+    rgba: Vec<u8>,
     base_dir: Option<&Path>,
-) -> Result<(PathBuf, String), String> {
-    let assets_dir = match base_dir {
+) -> Result<PendingPasteImage, String> {
+    let w = u32::try_from(width).map_err(|_| "图片尺寸超出范围".to_string())?;
+    let h = u32::try_from(height).map_err(|_| "图片尺寸超出范围".to_string())?;
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "图片尺寸超出范围".to_string())?;
+    if rgba.len() != expected {
+        return Err("剪贴板图像字节数与尺寸不匹配".to_string());
+    }
+
+    let raw_dir = match base_dir {
         Some(dir) => dir.join("assets"),
         None => crate::assets::temp_assets_dir(),
     };
-    std::fs::create_dir_all(&assets_dir).map_err(|e| format!("创建图片目录失败：{e}"))?;
+    let assets_dir = crate::winutil::clean_path(&raw_dir);
 
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let mut idx = 0u32;
     let (file_name, full_path) = loop {
-        let name = if idx == 0 {
-            format!("paste_{ms}.png")
-        } else {
-            format!("paste_{ms}_{idx}.png")
-        };
+        let seq = PASTE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = format!("paste_{ms}_{seq}.png");
         let p = assets_dir.join(&name);
         if !p.exists() {
             break (name, p);
         }
-        idx += 1;
     };
-
-    let w = u32::try_from(width).map_err(|_| "图片尺寸超出范围".to_string())?;
-    let h = u32::try_from(height).map_err(|_| "图片尺寸超出范围".to_string())?;
-    let img = image::RgbaImage::from_raw(w, h, rgba.to_vec())
-        .ok_or_else(|| "剪贴板图像字节数与尺寸不匹配".to_string())?;
-    img.save(&full_path).map_err(|e| format!("保存粘贴图片失败：{e}"))?;
 
     let md_url = if base_dir.is_some() {
         format!("assets/{file_name}")
     } else {
         crate::assets::percent_encode_md_url(&full_path.to_string_lossy().replace('\\', "/"))
     };
+    Ok(PendingPasteImage { width: w, height: h, rgba, full_path, md_url })
+}
+
+/// 在后台线程将待写入图片编码为 PNG 并原子写盘。
+pub fn write_pending_rgba_image(pending: PendingPasteImage) -> Result<PathBuf, String> {
+    if let Some(parent) = pending.full_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建图片目录失败：{e}"))?;
+    }
+    let img = image::RgbaImage::from_raw(pending.width, pending.height, pending.rgba)
+        .ok_or_else(|| "剪贴板图像字节数与尺寸不匹配".to_string())?;
+    let mut png_bytes = Vec::new();
+    img.write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .map_err(|e| format!("编码粘贴图片失败：{e}"))?;
+    crate::file_io::atomic_write(&pending.full_path, &png_bytes)
+        .map_err(|e| format!("保存粘贴图片失败：{e}"))?;
+    Ok(pending.full_path)
+}
+
+/// 将 RGBA 像素缓冲区保存为 PNG 文件，返回 `(完整路径, 用于 Markdown 的图片链接)`。
+#[allow(dead_code)]
+pub fn save_rgba_image(
+    width: usize,
+    height: usize,
+    rgba: &[u8],
+    base_dir: Option<&Path>,
+) -> Result<(PathBuf, String), String> {
+    let pending = prepare_rgba_image(width, height, rgba.to_vec(), base_dir)?;
+    let md_url = pending.md_url.clone();
+    let full_path = write_pending_rgba_image(pending)?;
     Ok((full_path, md_url))
 }
 
-pub fn get_and_save_image(base_dir: Option<&Path>) -> Option<(PathBuf, String)> {
+/// 从剪贴板读取位图并准备待写入路径（不阻塞编码与写盘）。
+pub fn get_clipboard_image(base_dir: Option<&Path>) -> Option<PendingPasteImage> {
     let mut cb = arboard::Clipboard::new().ok()?;
     let img = cb.get().image().ok()?;
-    save_rgba_image(img.width, img.height, &img.bytes, base_dir).ok()
+    prepare_rgba_image(img.width, img.height, img.bytes.into_owned(), base_dir).ok()
+}
+
+#[allow(dead_code)]
+pub fn get_and_save_image(base_dir: Option<&Path>) -> Option<(PathBuf, String)> {
+    let pending = get_clipboard_image(base_dir)?;
+    let md_url = pending.md_url.clone();
+    let full_path = write_pending_rgba_image(pending).ok()?;
+    Some((full_path, md_url))
 }
 
 /// 读取剪贴板中的文件路径列表（Windows `CF_HDROP`，如在资源管理器中复制的图片或媒体文件）。
@@ -238,5 +288,25 @@ mod tests {
         assert_eq!(std::fs::read(temp_dir.join("anim.gif")).unwrap(), gif_bytes);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_and_write_pending_rgba_image_generates_unique_names_and_valid_png() {
+        let tmp = std::env::temp_dir().join(format!("thundermd_clip_async_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let rgba = vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+        let p1 = prepare_rgba_image(2, 2, rgba.clone(), Some(&tmp)).unwrap();
+        let p2 = prepare_rgba_image(2, 2, rgba, Some(&tmp)).unwrap();
+        assert_ne!(p1.full_path, p2.full_path, "连续准备两张图片的文件名必须唯一");
+        assert!(!p1.full_path.exists(), "prepare 阶段不应提前写盘");
+
+        let saved_path = write_pending_rgba_image(p1).unwrap();
+        assert!(saved_path.is_file());
+        let bytes = std::fs::read(&saved_path).unwrap();
+        assert_eq!(&bytes[..4], b"\x89PNG");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

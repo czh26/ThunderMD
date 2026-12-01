@@ -1224,6 +1224,7 @@ impl ManualState {
                             code_line_numbers: cfg.code_line_numbers,
                             max_content_width: 0.0,
                             allow_local_open: false,
+                            pending_images: None,
                         },
                         &mut card_scroll,
                     );

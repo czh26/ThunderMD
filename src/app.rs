@@ -44,6 +44,26 @@ use std::time::{Duration, Instant};
 
 pub const APP_NAME: &str = "ThunderMD";
 
+const ASYNC_OPEN_BYTES: u64 = 2 * 1024 * 1024;
+const LARGE_FILE_CONFIRM_BYTES: u64 = 20 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OpenFileStrategy {
+    Sync,
+    Async,
+    ConfirmThenAsync,
+}
+
+fn classify_open_size(len: u64) -> OpenFileStrategy {
+    if len > LARGE_FILE_CONFIRM_BYTES {
+        OpenFileStrategy::ConfirmThenAsync
+    } else if len > ASYNC_OPEN_BYTES {
+        OpenFileStrategy::Async
+    } else {
+        OpenFileStrategy::Sync
+    }
+}
+
 #[derive(Clone)]
 enum ConfirmAction {
     CloseTab(u64),
@@ -88,7 +108,23 @@ struct ShotRunner {
     ran_commands: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BenchMode {
+    Typing,
+    Idle,
+}
+
+impl BenchMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Typing => "typing",
+            Self::Idle => "idle",
+        }
+    }
+}
+
 struct BenchRunner {
+    mode: BenchMode,
     frame: u32,
     last_frame_start: Option<Instant>,
     cpu_ms: Vec<f64>,
@@ -97,8 +133,9 @@ struct BenchRunner {
 }
 
 impl BenchRunner {
-    fn new(out_path: Option<PathBuf>) -> Self {
+    fn new(mode: BenchMode, out_path: Option<PathBuf>) -> Self {
         Self {
+            mode,
             frame: 0,
             last_frame_start: None,
             cpu_ms: Vec::with_capacity(200),
@@ -115,6 +152,7 @@ enum NoticeKind {
 }
 
 pub struct MdApp {
+    ctx: egui::Context,
     docs: Vec<Document>,
     active: usize,
     closed_stack: Vec<PathBuf>,
@@ -125,8 +163,10 @@ pub struct MdApp {
     allow_close: bool,
     error: Option<String>,
     pending_decode_fallback: VecDeque<PathBuf>,
+    pending_large_file_confirm: VecDeque<(PathBuf, u64)>,
     pending_utf8_save: Option<PendingUtf8Save>,
     pending_overwrite_save: Option<PendingOverwriteSave>,
+    pending_image_saves: Vec<PathBuf>,
     disk_watch: DiskWatchHub,
     last_disk_poll: Instant,
     backup: BackupHub,
@@ -171,8 +211,13 @@ impl MdApp {
         single_instance: Option<SingleInstanceHost>,
     ) -> Self {
         let shot_path = winutil::app_env_os("SCREENSHOT").map(PathBuf::from);
-        let bench_typing = winutil::app_env("BENCH").as_deref() == Some("typing");
-        let is_test = shot_path.is_some() || bench_typing;
+        let bench_mode = match winutil::app_env("BENCH").as_deref() {
+            Some("typing") => Some(BenchMode::Typing),
+            Some("idle") => Some(BenchMode::Idle),
+            _ => None,
+        };
+        let bench_active = bench_mode.is_some();
+        let is_test = shot_path.is_some() || bench_active;
         if is_test {
             cc.egui_ctx.data_mut(|d| d.clear());
         }
@@ -200,7 +245,7 @@ impl MdApp {
                 Some("edit") => settings.mode = ViewMode::Edit,
                 Some("preview") => settings.mode = ViewMode::Preview,
                 Some("split") => settings.mode = ViewMode::Split,
-                _ if bench_typing => settings.mode = ViewMode::Edit,
+                _ if bench_active => settings.mode = ViewMode::Edit,
                 _ => {}
             }
             settings.sup_sub = winutil::app_env_os("SUPSUB").is_some();
@@ -240,19 +285,20 @@ impl MdApp {
         let test_hover_btn = winutil::app_env("TEST_HOVER").and_then(|s| WindowControlBtn::from_env_str(&s));
         let test_unfocused = winutil::app_env("TEST_UNFOCUSED").as_deref() == Some("1");
         let shot = shot_path.map(|path| ShotRunner { path, frames: 0, commands: test_cmds, ran_commands: false });
-        let bench = bench_typing.then(|| BenchRunner::new(bench_out));
+        let bench = bench_mode.map(|mode| BenchRunner::new(mode, bench_out));
         let needs_custom_fonts = !settings.preview_font_family.is_empty()
             || !settings.editor_font_family.is_empty()
             || !settings.code_font_family.is_empty();
         let font_scan_rx = needs_custom_fonts.then(|| fonts::start_scan(cc.egui_ctx.clone()));
         let stats_popup_open = winutil::app_env_os("STATS_POPUP").is_some();
-        let backup = if is_test || bench_typing {
+        let backup = if is_test || bench_active {
             BackupHub::disabled()
         } else {
             BackupHub::new(backup::default_backup_dir())
         };
 
         let mut app = Self {
+            ctx: cc.egui_ctx.clone(),
             docs: Vec::new(),
             active: 0,
             closed_stack: Vec::new(),
@@ -263,8 +309,10 @@ impl MdApp {
             allow_close: false,
             error: None,
             pending_decode_fallback: VecDeque::new(),
+            pending_large_file_confirm: VecDeque::new(),
             pending_utf8_save: None,
             pending_overwrite_save: None,
+            pending_image_saves: Vec::new(),
             disk_watch: DiskWatchHub::new(cc.egui_ctx.clone()),
             last_disk_poll: Instant::now(),
             backup,
@@ -302,9 +350,29 @@ impl MdApp {
             bench,
         };
 
-        if bench_typing {
-            app.docs.push(Document::from_file(PathBuf::from("bench_100k.md"), build_100k_bench_doc()));
+        if bench_active {
+            let bench_doc = if let Some(path) = winutil::app_env_os("BENCH_FILE").map(PathBuf::from)
+                && let Ok(doc) = Self::read_doc_from_disk(&path)
+            {
+                doc
+            } else if winutil::app_env("BENCH_DOC").as_deref() == Some("10k") {
+                Document::from_file(PathBuf::from("bench_10k.md"), build_10k_rich_bench_doc(None))
+            } else {
+                Document::from_file(PathBuf::from("bench_100k.md"), build_100k_bench_doc())
+            };
+            app.docs.push(bench_doc);
             app.active = 0;
+            if let Some(q) = winutil::app_env("FIND_QUERY") {
+                let doc = &mut app.docs[0];
+                doc.find.query = q;
+                doc.find.open = true;
+                if winutil::app_env_os("FIND_REGEX").is_some() {
+                    doc.find.use_regex = true;
+                }
+                if winutil::app_env_os("FIND_REPLACE").is_some() {
+                    doc.find.show_replace = true;
+                }
+            }
             return app;
         }
 
@@ -378,7 +446,7 @@ impl MdApp {
             app.manual.scroll_to_entry_id(&entry);
         }
         if !is_test
-            && !bench_typing
+            && !bench_active
             && let Some(backup_dir) = app.backup.backup_dir().map(Path::to_path_buf)
         {
             app.recovery_items =
@@ -530,17 +598,86 @@ impl MdApp {
         }
     }
 
+    fn read_lossy_utf8_with_state(path: &Path) -> Result<(DecodedText, DiskState), ReadDocError> {
+        let meta = std::fs::metadata(path)
+            .map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
+        let mut mtime = meta.modified().ok();
+        let bytes = std::fs::read(path)
+            .map_err(|e| ReadDocError::Io(format!("无法打开文件：{}\n{e}", path.display())))?;
+        if bytes.len() as u64 != meta.len()
+            && let Ok(m2) = std::fs::metadata(path)
+        {
+            mtime = m2.modified().ok();
+        }
+        let disk_state = disk_watch::disk_state_from_parts(mtime, &bytes);
+        let decoded = encoding::decode_lossy_utf8(&bytes);
+        Ok((decoded, disk_state))
+    }
+
     fn read_doc_from_disk(path: &Path) -> Result<Document, ReadDocError> {
         let clean = winutil::clean_path(path);
         let (decoded, disk_state) = Self::read_decoded_with_state(&clean)?;
         Ok(Document::from_decoded_with_state(clean, decoded, disk_state))
     }
 
+    fn queue_decode_fallback(&mut self, p: PathBuf) {
+        if !self
+            .pending_decode_fallback
+            .iter()
+            .any(|q| crate::sidebar::files::paths_eq(q, &p))
+        {
+            self.pending_decode_fallback.push_back(p);
+        }
+    }
+
+    fn queue_large_file_confirm(&mut self, p: PathBuf, len: u64) {
+        if !self
+            .pending_large_file_confirm
+            .iter()
+            .any(|(q, _)| crate::sidebar::files::paths_eq(q, &p))
+        {
+            self.pending_large_file_confirm.push_back((p, len));
+        }
+    }
+
+    fn spawn_open_file_async(&mut self, clean: PathBuf, silent: bool, lossy_utf8: bool) {
+        if self.jobs.is_loading_file(&clean) {
+            return;
+        }
+        let path_for_work = clean.clone();
+        self.jobs.spawn_file_load(self.ctx.clone(), clean, silent, move || {
+            let res = if lossy_utf8 {
+                Self::read_lossy_utf8_with_state(&path_for_work)
+            } else {
+                Self::read_decoded_with_state(&path_for_work)
+            };
+            res.map_err(|e| match e {
+                ReadDocError::Io(msg) => crate::jobs::FileLoadError::Io(msg),
+                ReadDocError::UnrecognizedEncoding(p) => crate::jobs::FileLoadError::UnrecognizedEncoding(p),
+            })
+        });
+    }
+
     fn open_file_silent(&mut self, path: PathBuf) {
         let clean = winutil::clean_path(&path);
-        if let Ok(doc) = Self::read_doc_from_disk(&clean) {
+        if let Some(idx) = self.find_open_tab(&clean) {
+            self.active = idx;
             self.settings.ensure_recent_seeded(&clean);
-            self.push_or_activate_doc(doc);
+            self.enqueue_doc_disk_check(idx, true);
+            return;
+        }
+        let Ok(meta) = std::fs::metadata(&clean) else {
+            return;
+        };
+        match classify_open_size(meta.len()) {
+            OpenFileStrategy::Sync => {
+                if let Ok(doc) = Self::read_doc_from_disk(&clean) {
+                    self.settings.ensure_recent_seeded(&clean);
+                    self.push_or_activate_doc(doc);
+                }
+            }
+            OpenFileStrategy::Async => self.spawn_open_file_async(clean, true, false),
+            OpenFileStrategy::ConfirmThenAsync => self.queue_large_file_confirm(clean, meta.len()),
         }
     }
 
@@ -552,21 +689,27 @@ impl MdApp {
             self.enqueue_doc_disk_check(idx, true);
             return;
         }
-        match Self::read_doc_from_disk(&clean) {
-            Ok(doc) => {
-                self.settings.record_recent_file(&clean);
-                self.push_or_activate_doc(doc);
+        if self.jobs.is_loading_file(&clean) {
+            return;
+        }
+        let meta = match std::fs::metadata(&clean) {
+            Ok(m) => m,
+            Err(e) => {
+                self.error = Some(format!("无法打开文件：{}\n{e}", clean.display()));
+                return;
             }
-            Err(ReadDocError::Io(msg)) => self.error = Some(msg),
-            Err(ReadDocError::UnrecognizedEncoding(p)) => {
-                if !self
-                    .pending_decode_fallback
-                    .iter()
-                    .any(|q| crate::sidebar::files::paths_eq(q, &p))
-                {
-                    self.pending_decode_fallback.push_back(p);
+        };
+        match classify_open_size(meta.len()) {
+            OpenFileStrategy::Sync => match Self::read_doc_from_disk(&clean) {
+                Ok(doc) => {
+                    self.settings.record_recent_file(&clean);
+                    self.push_or_activate_doc(doc);
                 }
-            }
+                Err(ReadDocError::Io(msg)) => self.error = Some(msg),
+                Err(ReadDocError::UnrecognizedEncoding(p)) => self.queue_decode_fallback(p),
+            },
+            OpenFileStrategy::Async => self.spawn_open_file_async(clean, false, false),
+            OpenFileStrategy::ConfirmThenAsync => self.queue_large_file_confirm(clean, meta.len()),
         }
     }
 
@@ -578,19 +721,20 @@ impl MdApp {
             self.enqueue_doc_disk_check(idx, true);
             return;
         }
-        let mtime = std::fs::metadata(&clean).ok().and_then(|m| m.modified().ok());
-        let bytes = match std::fs::read(&clean) {
-            Ok(b) => b,
-            Err(e) => {
-                self.error = Some(format!("无法打开文件：{}\n{e}", clean.display()));
-                return;
+        let len = std::fs::metadata(&clean).map(|m| m.len()).unwrap_or(0);
+        if len > ASYNC_OPEN_BYTES {
+            self.spawn_open_file_async(clean, false, true);
+            return;
+        }
+        match Self::read_lossy_utf8_with_state(&clean) {
+            Ok((decoded, disk_state)) => {
+                let doc = Document::from_decoded_with_state(clean.clone(), decoded, disk_state);
+                self.settings.record_recent_file(&clean);
+                self.push_or_activate_doc(doc);
             }
-        };
-        let disk_state = disk_watch::disk_state_from_parts(mtime, &bytes);
-        let decoded = encoding::decode_lossy_utf8(&bytes);
-        let doc = Document::from_decoded_with_state(clean.clone(), decoded, disk_state);
-        self.settings.record_recent_file(&clean);
-        self.push_or_activate_doc(doc);
+            Err(ReadDocError::Io(msg)) => self.error = Some(msg),
+            Err(ReadDocError::UnrecognizedEncoding(_)) => {}
+        }
     }
 
     fn find_open_tab(&self, clean: &Path) -> Option<usize> {
@@ -1644,6 +1788,7 @@ impl MdApp {
             && self.error.is_none()
             && !self.export_dialog_open
             && self.pending_decode_fallback.is_empty()
+            && self.pending_large_file_confirm.is_empty()
             && self.pending_utf8_save.is_none()
             && self.pending_overwrite_save.is_none()
             && ctx.memory(|m| m.has_focus(editor::editor_id(self.doc().uid)));
@@ -1689,6 +1834,7 @@ impl MdApp {
             || self.error.is_some()
             || self.export_dialog_open
             || !self.pending_decode_fallback.is_empty()
+            || !self.pending_large_file_confirm.is_empty()
             || self.pending_utf8_save.is_some()
             || self.pending_overwrite_save.is_some();
         if self.recovery_dialog_open
@@ -2643,7 +2789,18 @@ impl MdApp {
             paste_html_as_md: self.settings.paste_html_as_md,
             base_dir: self.doc().base_dir().map(Path::to_path_buf),
         };
-        if let Some(cmd) = editor::show(ui, self.doc_mut(), &cfg) {
+        let out = editor::show(ui, self.doc_mut(), &cfg);
+        if !out.pending_images.is_empty() {
+            let ctx = ui.ctx().clone();
+            for pending in out.pending_images {
+                let path = winutil::clean_path(&pending.full_path);
+                self.pending_image_saves.push(path.clone());
+                self.jobs.spawn_image_save(ctx.clone(), path, move || {
+                    crate::clipboard::write_pending_rgba_image(pending)
+                });
+            }
+        }
+        if let Some(cmd) = out.command {
             let ctx = ui.ctx().clone();
             self.run_command(&ctx, cmd);
         }
@@ -2661,7 +2818,8 @@ impl MdApp {
         let ctx = ui.ctx().clone();
 
         let actions = {
-            let doc = self.doc_mut();
+            let pending_imgs = &self.pending_image_saves;
+            let doc = &mut self.docs[self.active];
             let pcfg = ParseConfig { theme, font_size, line_height, para_spacing, opts: &opts, immediate: true };
             doc.ensure_parsed(&ctx, &pcfg);
             let base = doc.base_dir().map(Path::to_path_buf);
@@ -2671,6 +2829,7 @@ impl MdApp {
                     code_line_numbers,
                     max_content_width,
                     allow_local_open: true,
+                    pending_images: Some(pending_imgs.as_slice()),
                 };
                 doc.preview.ui(ui, doc.uid, parsed_doc, th, key, preview_opts)
             } else {
@@ -2694,6 +2853,7 @@ impl MdApp {
             || self.error.is_some()
             || self.export_dialog_open
             || !self.pending_decode_fallback.is_empty()
+            || !self.pending_large_file_confirm.is_empty()
             || self.pending_utf8_save.is_some()
             || self.pending_overwrite_save.is_some()
             || self.recovery_dialog_open
@@ -2982,6 +3142,54 @@ impl MdApp {
             self.pending_decode_fallback.pop_front();
             if c == 0 {
                 self.open_file_lossy_utf8(path);
+            }
+        }
+    }
+
+    fn large_file_confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some((path, size_bytes)) = self.pending_large_file_confirm.front().cloned() else {
+            return;
+        };
+        let spec = theme::current(ctx);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let size_mb = size_bytes as f64 / (1024.0 * 1024.0);
+        let mut choice = None;
+        egui::Window::new("打开超大文件")
+            .order(egui::Order::Foreground)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("文件「{name}」体积为 {size_mb:.1} MB（超过 20 MB）。"));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(path.display().to_string())
+                        .small()
+                        .color(spec.muted_fg),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new("打开超大文件可能需要较多内存并在排版时出现短暂卡顿，是否继续打开？")
+                        .color(spec.semantic.warn),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("继续打开").clicked() {
+                        choice = Some(0);
+                    }
+                    if ui.button("取消").clicked() {
+                        choice = Some(1);
+                    }
+                });
+            });
+        if let Some(c) = choice {
+            self.pending_large_file_confirm.pop_front();
+            if c == 0 {
+                self.spawn_open_file_async(path, false, false);
             }
         }
     }
@@ -4096,15 +4304,17 @@ impl MdApp {
                 b.wall_ms.push(now.duration_since(prev).as_secs_f64() * 1000.0);
             }
             b.last_frame_start = Some(now);
-            let ch = if b.frame.is_multiple_of(2) { "a" } else { "字" };
-            let doc = self.doc_mut();
-            let pos = doc.text.len() / 2;
-            let mut safe = pos;
-            while safe > 0 && !doc.text.is_char_boundary(safe) {
-                safe -= 1;
+            if b.mode == BenchMode::Typing {
+                let ch = if b.frame.is_multiple_of(2) { "a" } else { "字" };
+                let doc = self.doc_mut();
+                let pos = doc.text.len() / 2;
+                let mut safe = pos;
+                while safe > 0 && !doc.text.is_char_boundary(safe) {
+                    safe -= 1;
+                }
+                doc.text.insert_str(safe, ch);
+                doc.bump_version();
             }
-            doc.text.insert_str(safe, ch);
-            doc.bump_version();
             return Some(now);
         }
         None
@@ -4112,6 +4322,8 @@ impl MdApp {
 
     fn bench_post_frame(&mut self, ctx: &egui::Context, cpu_start: Option<Instant>) {
         let chars = self.doc().text.chars().count();
+        let lines = self.doc().text.lines().count();
+        let parse_ms = self.doc().parsed.last_parse_ms();
         let Some(b) = self.bench.as_mut() else { return };
         if let Some(start) = cpu_start {
             b.cpu_ms.push(start.elapsed().as_secs_f64() * 1000.0);
@@ -4119,7 +4331,7 @@ impl MdApp {
         if b.frame < 206 {
             ctx.request_repaint();
         } else if b.frame == 206 {
-            let report = format_bench_report(chars, &b.cpu_ms, &b.wall_ms);
+            let report = format_bench_report(b.mode.as_str(), chars, lines, parse_ms, &b.cpu_ms, &b.wall_ms);
             if let Some(p) = &b.out_path {
                 let _ = std::fs::write(p, &report);
             }
@@ -4167,15 +4379,21 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn format_bench_report(chars: usize, cpu: &[f64], wall: &[f64]) -> String {
+fn format_bench_report(
+    mode: &str,
+    chars: usize,
+    lines: usize,
+    parse_ms: f32,
+    cpu: &[f64],
+    wall: &[f64],
+) -> String {
     let mut cpu_s = cpu.to_vec();
     let mut wall_s = wall.to_vec();
     cpu_s.sort_by(f64::total_cmp);
     wall_s.sort_by(f64::total_cmp);
     let avg = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
     format!(
-        "THUNDERMD_BENCH=typing chars={} samples={}\ncpu_ms:  avg={:.2} p50={:.2} p95={:.2}\nwall_ms: avg={:.2} p50={:.2} p95={:.2}\n",
-        chars,
+        "THUNDERMD_BENCH={mode} chars={chars} lines={lines} samples={} parse_ms={parse_ms:.2}\ncpu_ms:  avg={:.2} p50={:.2} p95={:.2}\nwall_ms: avg={:.2} p50={:.2} p95={:.2}\n",
         cpu.len(),
         avg(cpu),
         percentile(&cpu_s, 0.50),
@@ -4184,6 +4402,49 @@ fn format_bench_report(chars: usize, cpu: &[f64], wall: &[f64]) -> String {
         percentile(&wall_s, 0.50),
         percentile(&wall_s, 0.95),
     )
+}
+
+pub(crate) fn build_10k_rich_bench_doc(img_url: Option<&str>) -> String {
+    use std::fmt::Write as _;
+
+    let img = img_url.unwrap_or("bytes://thundermd/local-demo.png");
+    let mut s = String::with_capacity(420_000);
+    for i in 1..=435usize {
+        let _ = writeln!(s, "## 第 {i} 章：性能基准测试\n");
+        let _ = writeln!(
+            s,
+            "这是一段用于测试 **1万行** Markdown 编辑器性能基准的样本，包含 *斜体*、`行内代码` 与 [示例链接](https://example.com) 等中英文混排内容。\n"
+        );
+        let _ = writeln!(
+            s,
+            "```rust\n\
+             fn bench_sample_{i}(n: usize) -> usize {{\n\
+                 let mut sum = 0usize;\n\
+                 for k in 0..n {{\n\
+                     sum += k * 2 + 1;\n\
+                 }}\n\
+                 sum\n\
+             }}\n\
+             ```\n"
+        );
+        let _ = writeln!(
+            s,
+            "| 指标 | 编辑态 | 分屏态 | 备注 |\n\
+             |---|---|---|---|\n\
+             | 高亮耗时 | 0.8 ms | 1.1 ms | 第 {i} 节 |\n\
+             | 预览布局 | 1.2 ms | 1.5 ms | 缓存命中 |\n"
+        );
+        let _ = writeln!(
+            s,
+            "- 列表项一：Rust + egui 渲染管线校验\n\
+             - [ ] 待办事项：检查第 {i} 节虚拟化高度复用\n\
+             - [x] 已完成：解析结构与样式构建\n"
+        );
+        if i % 10 == 0 {
+            let _ = writeln!(s, "![基准示例图]({img})\n");
+        }
+    }
+    s
 }
 
 fn build_100k_bench_doc() -> String {
@@ -4261,6 +4522,46 @@ impl eframe::App for MdApp {
         for imp in polled.imports {
             self.push_or_activate_doc(Document::from_imported(imp.title, imp.markdown, imp.base_dir));
         }
+        if !polled.saved_images.is_empty() {
+            for saved in polled.saved_images {
+                self.pending_image_saves
+                    .retain(|p| !crate::sidebar::files::paths_eq(p, &saved));
+                ctx.forget_image(&crate::preview::file_uri(&saved));
+            }
+            for d in &mut self.docs {
+                d.preview.invalidate_heights();
+            }
+            ctx.request_repaint();
+        }
+        for (failed_path, err) in polled.failed_image_saves {
+            self.pending_image_saves
+                .retain(|p| !crate::sidebar::files::paths_eq(p, &failed_path));
+            self.error = Some(format!("{err}\n文档中的图片引用已保留，请自行处理。"));
+        }
+        for loaded in polled.loaded_files {
+            match loaded.result {
+                Ok((decoded, disk_state)) => {
+                    let clean = winutil::clean_path(&loaded.path);
+                    let doc = Document::from_decoded_with_state(clean.clone(), decoded, disk_state);
+                    if loaded.silent {
+                        self.settings.ensure_recent_seeded(&clean);
+                    } else {
+                        self.settings.record_recent_file(&clean);
+                    }
+                    self.push_or_activate_doc(doc);
+                }
+                Err(crate::jobs::FileLoadError::Io(msg)) => {
+                    if !loaded.silent {
+                        self.error = Some(msg);
+                    }
+                }
+                Err(crate::jobs::FileLoadError::UnrecognizedEncoding(p)) => {
+                    if !loaded.silent {
+                        self.queue_decode_fallback(p);
+                    }
+                }
+            }
+        }
         if let Some(e) = polled.error {
             self.error = Some(e);
         }
@@ -4305,12 +4606,12 @@ impl eframe::App for MdApp {
             doc.ensure_parsed(ctx, &pcfg);
         }
 
-        let effective_root = self
-            .settings
-            .workspace_folder
-            .clone()
-            .or_else(|| self.doc().base_dir().map(Path::to_path_buf));
-        self.sidebar.sync_root(ctx, effective_root.as_deref());
+        let (effective_root, immediate_root) = if let Some(ws) = self.settings.workspace_folder.as_deref() {
+            (Some(ws), true)
+        } else {
+            (self.docs[self.active].base_dir(), false)
+        };
+        self.sidebar.sync_root_with_policy(ctx, effective_root, immediate_root);
         if self.sidebar.take_watcher_warning() {
             self.show_warn_notice("文件监听不可用，文件树不会自动刷新");
         }
@@ -4505,6 +4806,7 @@ impl eframe::App for MdApp {
         self.notice_banner_ui(ctx);
         self.confirm_dialog(ctx);
         self.decode_fallback_dialog(ctx);
+        self.large_file_confirm_dialog(ctx);
         self.utf8_save_dialog(ctx);
         self.overwrite_save_dialog(ctx);
         self.error_dialog(ctx);
@@ -4655,5 +4957,222 @@ mod tests {
         assert_ne!(state2.content_hash, state1.content_hash);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_bench_suite() {
+        let root = std::env::temp_dir().join(format!("thundermd_perf_bench_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let doc_dir = root.join("doc");
+        let assets_dir = doc_dir.join("assets");
+        let big_dir = root.join("big_dir");
+        let articles_ws = root.join("articles_ws");
+        std::fs::create_dir_all(&assets_dir).unwrap();
+        std::fs::create_dir_all(&big_dir).unwrap();
+        std::fs::create_dir_all(&articles_ws).unwrap();
+
+        let img = image::RgbaImage::from_raw(
+            2,
+            2,
+            vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255],
+        )
+        .unwrap();
+        img.save(assets_dir.join("sample.png")).unwrap();
+
+        for i in 0..500 {
+            std::fs::write(big_dir.join(format!("file_{i:04}.md")), "# Title\nbody\n").unwrap();
+        }
+        for i in 0..300 {
+            std::fs::write(
+                articles_ws.join(format!("art_{i:04}.md")),
+                format!("# 文章 {i}\n\n这是第 {i} 篇用于侧边栏扫描基准测试的 Markdown 文章。\n"),
+            )
+            .unwrap();
+        }
+
+        let text = build_10k_rich_bench_doc(Some("assets/sample.png"));
+        let lines = text.lines().count();
+        assert!(lines >= 9500, "expected ~10k lines, got {lines}");
+
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+        let mut warm = ctx.run_ui(egui::RawInput::default(), |_| {});
+        warm.textures_delta.clear();
+
+        let th = crate::markdown::Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
+        let opts = ParseOptions { sup_sub: false, front_matter: true };
+
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            let _ = std::hint::black_box(crate::markdown::parse(&text, &th, &opts));
+        }
+        let parse_10k_ms = t0.elapsed().as_secs_f64() * 1000.0 / 5.0;
+
+        // P1: Highlighter idle path (layout_galley with version + fingerprint + Arc<Galley> cache)
+        let mut hl = crate::highlight::Highlighter::default();
+        let font = FontId::new(15.0, egui::FontFamily::Name("editor".into()));
+        let mut warm_p1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = hl.layout_galley(ui, 1, &text, ThemeId::ZenHorizon, &font, 720.0, None, false);
+        });
+        warm_p1.textures_delta.clear();
+        let t1 = Instant::now();
+        let mut p1_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for _ in 0..100 {
+                let _ = std::hint::black_box(hl.layout_galley(
+                    ui,
+                    1,
+                    &text,
+                    ThemeId::ZenHorizon,
+                    &font,
+                    720.0,
+                    None,
+                    false,
+                ));
+            }
+        });
+        p1_out.textures_delta.clear();
+        let p1_highlight_idle_ms = t1.elapsed().as_secs_f64() * 1000.0 / 100.0;
+
+        // P2: Editor with open Find bar (idle)
+        let mut doc = Document::from_file(doc_dir.join("bench_10k.md"), text.clone());
+        doc.find.open = true;
+        doc.find.query = "性能基准".into();
+        doc.find.ensure_updated(&ctx, &doc.text, doc.version, true);
+        let ed_cfg = EditorConfig {
+            font_size: 15.0,
+            max_content_width: 0.0,
+            auto_pair: true,
+            auto_pair_in_code: true,
+            paste_html_as_md: false,
+            base_dir: Some(doc_dir.clone()),
+        };
+        let mut run_ed = || {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 800.0))),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = editor::show(ui, &mut doc, &ed_cfg);
+                });
+            });
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            run_ed();
+        }
+        let t2 = Instant::now();
+        for _ in 0..30 {
+            run_ed();
+        }
+        let p2_editor_find_idle_ms = t2.elapsed().as_secs_f64() * 1000.0 / 30.0;
+
+        // P3: Preview reparse height cache behavior (edit paragraph 1 and alternate doc_key)
+        let mut text_b = text.clone();
+        if let Some(pos) = text_b.find("1万行") {
+            text_b.insert(pos, '!');
+        }
+        let doc_a = crate::markdown::parse(&text, &th, &opts);
+        let doc_b = crate::markdown::parse(&text_b, &th, &opts);
+        let mut preview = crate::preview::PreviewState::default();
+        let preview_opts = PreviewOptions {
+            base_dir: Some(&doc_dir),
+            code_line_numbers: true,
+            max_content_width: 0.0,
+            allow_local_open: true,
+            pending_images: None,
+        };
+        let mut run_prev = |d: &crate::markdown::Doc, key: u64| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 800.0))),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = preview.ui(ui, 99, d, &th, key, preview_opts);
+                });
+            });
+            out.textures_delta.clear();
+        };
+        run_prev(&doc_a, 1);
+        run_prev(&doc_a, 1);
+        let t3 = Instant::now();
+        for i in 0..20u64 {
+            let d = if i.is_multiple_of(2) { &doc_b } else { &doc_a };
+            run_prev(d, 2 + i);
+        }
+        let p3_preview_reparse_ms = t3.elapsed().as_secs_f64() * 1000.0 / 20.0;
+
+        // P4: FilesState 500-file directory render loop
+        let mut files = crate::sidebar::files::FilesState::default();
+        files.set_root(Some(&big_dir));
+        let mut run_files = || {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 800.0))),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = files.ui(ui, &ctx, None);
+                });
+            });
+            out.textures_delta.clear();
+        };
+        for _ in 0..20 {
+            run_files();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t4 = Instant::now();
+        for _ in 0..200 {
+            run_files();
+        }
+        let p4_files_frame_ms = t4.elapsed().as_secs_f64() * 1000.0 / 200.0;
+
+        // P5: ArticlesState incremental scan (300 files cached)
+        let mut articles = crate::sidebar::articles::ArticlesState::default();
+        articles.set_root(&ctx, Some(&articles_ws));
+        while articles.is_scanning() {
+            articles.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let t5 = Instant::now();
+        for _ in 0..10 {
+            articles.trigger_scan(&ctx);
+            while articles.is_scanning() {
+                articles.poll(&ctx);
+                std::thread::yield_now();
+            }
+        }
+        let p5_articles_scan_ms = t5.elapsed().as_secs_f64() * 1000.0 / 10.0;
+
+        println!(
+            "PERF_BENCH_SUITE lines={lines} chars={}\n\
+             parse_10k_ms={parse_10k_ms:.3}\n\
+             p1_highlight_idle_ms={p1_highlight_idle_ms:.3}\n\
+             p2_editor_find_idle_ms={p2_editor_find_idle_ms:.3}\n\
+             p3_preview_reparse_ms={p3_preview_reparse_ms:.3}\n\
+             p4_files_frame_ms={p4_files_frame_ms:.3}\n\
+             p5_articles_scan_ms={p5_articles_scan_ms:.3}",
+            text.chars().count()
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn classify_open_size_respects_2mb_and_20mb_thresholds() {
+        assert_eq!(classify_open_size(0), OpenFileStrategy::Sync);
+        assert_eq!(classify_open_size(2 * 1024 * 1024), OpenFileStrategy::Sync);
+        assert_eq!(classify_open_size(2 * 1024 * 1024 + 1), OpenFileStrategy::Async);
+        assert_eq!(classify_open_size(20 * 1024 * 1024), OpenFileStrategy::Async);
+        assert_eq!(
+            classify_open_size(20 * 1024 * 1024 + 1),
+            OpenFileStrategy::ConfirmThenAsync
+        );
     }
 }

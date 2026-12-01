@@ -2,22 +2,60 @@
 
 use crate::theme::{EditorPalette, ThemeId};
 use eframe::egui::{
+    self,
     text::{ByteIndex, LayoutJob, LayoutSection},
-    Color32, FontId, Stroke, TextFormat,
+    Color32, FontId, Galley, Stroke, TextFormat,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 const MAX_FIND_HIGHLIGHTS: usize = 10_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct TextFingerprint {
+    len: usize,
+    sample_hash: u64,
+}
+
+impl TextFingerprint {
+    fn of(text: &str) -> Self {
+        let b = text.as_bytes();
+        let mut h = DefaultHasher::new();
+        if b.len() <= 256 {
+            b.hash(&mut h);
+        } else {
+            let mid = b.len() / 2 - 32;
+            (b.len(), &b[..64], &b[mid..mid + 64], &b[b.len() - 64..]).hash(&mut h);
+        }
+        Self {
+            len: b.len(),
+            sample_hash: h.finish(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GalleyCacheKey {
+    style_key: u64,
+    text_gen: u64,
+    overlay_key: u64,
+    wrap_width_bits: u32,
+    ppp_bits: u32,
+    font_gen: u64,
+}
 
 pub struct Highlighter {
     style_key: u64,
     has_cached: bool,
+    cached_version: Option<u64>,
+    cached_fp: TextFingerprint,
     text_gen: u64,
-    job: LayoutJob,
+    job: Arc<LayoutJob>,
     overlay_cache_key: u64,
-    overlay_job: LayoutJob,
+    overlay_job: Arc<LayoutJob>,
+    galley_cache: Option<(GalleyCacheKey, Arc<Galley>)>,
 }
 
 impl Default for Highlighter {
@@ -25,10 +63,13 @@ impl Default for Highlighter {
         Self {
             style_key: u64::MAX,
             has_cached: false,
+            cached_version: None,
+            cached_fp: TextFingerprint::default(),
             text_gen: 0,
-            job: LayoutJob::default(),
+            job: Arc::new(LayoutJob::default()),
             overlay_cache_key: u64::MAX,
-            overlay_job: LayoutJob::default(),
+            overlay_job: Arc::new(LayoutJob::default()),
+            galley_cache: None,
         }
     }
 }
@@ -40,41 +81,114 @@ pub struct FindOverlay<'a> {
 }
 
 impl Highlighter {
-    /// 返回高亮后的 LayoutJob；文本内容、主题与字体未变化时直接复用缓存，并叠加查找匹配背景色。
-    pub fn highlight(
+    fn highlight_inner(
         &mut self,
-        _version: u64,
+        version: u64,
         text: &str,
         theme: ThemeId,
         font: &FontId,
         overlay: Option<FindOverlay<'_>>,
-    ) -> LayoutJob {
+        allow_mid_frame_mutation: bool,
+    ) -> (Arc<LayoutJob>, u64) {
         let mut h = DefaultHasher::new();
         theme.hash(&mut h);
         font.size.to_bits().hash(&mut h);
         font.family.hash(&mut h);
         let style_key = h.finish();
-        let text_changed = !self.has_cached || self.job.text != text;
+        let fp = TextFingerprint::of(text);
+
+        let text_changed = if !self.has_cached || fp != self.cached_fp {
+            true
+        } else if self.cached_version == Some(version) {
+            if !allow_mid_frame_mutation && text.len() > 256 {
+                false
+            } else {
+                self.job.text != text
+            }
+        } else if self.job.text != text {
+            true
+        } else {
+            self.cached_version = Some(version);
+            false
+        };
+
         if text_changed || style_key != self.style_key {
-            self.job = build(text, theme, font);
+            self.job = Arc::new(build(text, theme, font));
             self.style_key = style_key;
             self.has_cached = true;
+            self.cached_fp = fp;
+            self.cached_version = if allow_mid_frame_mutation && text_changed {
+                None
+            } else {
+                Some(version)
+            };
             if text_changed {
                 self.text_gen = self.text_gen.wrapping_add(1);
             }
             self.overlay_cache_key = u64::MAX;
+            self.galley_cache = None;
         }
         let Some(ov) = overlay.filter(|o| !o.matches.is_empty()) else {
-            return self.job.clone();
+            return (Arc::clone(&self.job), u64::MAX);
         };
         let mut oh = DefaultHasher::new();
         (self.style_key, self.text_gen, ov.key, ov.current).hash(&mut oh);
-        let ok = oh.finish();
+        let raw_ok = oh.finish();
+        let ok = if raw_ok == u64::MAX { 0 } else { raw_ok };
         if ok != self.overlay_cache_key {
-            self.overlay_job = apply_find_overlay(&self.job, ov.matches, ov.current, theme);
+            self.overlay_job = Arc::new(apply_find_overlay(&self.job, ov.matches, ov.current, theme));
             self.overlay_cache_key = ok;
+            self.galley_cache = None;
         }
-        self.overlay_job.clone()
+        (Arc::clone(&self.overlay_job), ok)
+    }
+
+    /// 返回高亮后的共享 LayoutJob；文本内容、主题与字体未变化时直接复用缓存，并叠加查找匹配背景色。
+    #[allow(dead_code)]
+    pub fn highlight(
+        &mut self,
+        version: u64,
+        text: &str,
+        theme: ThemeId,
+        font: &FontId,
+        overlay: Option<FindOverlay<'_>>,
+    ) -> Arc<LayoutJob> {
+        self.highlight_inner(version, text, theme, font, overlay, true).0
+    }
+
+    /// 返回已排版的共享 Galley：在版本号、指纹、样式、查找叠加、换行宽度、DPI 与字体代际未变时直接 O(1) 复用。
+    #[allow(clippy::too_many_arguments)]
+    pub fn layout_galley(
+        &mut self,
+        ui: &egui::Ui,
+        version: u64,
+        text: &str,
+        theme: ThemeId,
+        font: &FontId,
+        wrap_width: f32,
+        overlay: Option<FindOverlay<'_>>,
+        allow_mid_frame_mutation: bool,
+    ) -> Arc<Galley> {
+        let (shared_job, overlay_key) =
+            self.highlight_inner(version, text, theme, font, overlay, allow_mid_frame_mutation);
+        let key = GalleyCacheKey {
+            style_key: self.style_key,
+            text_gen: self.text_gen,
+            overlay_key,
+            wrap_width_bits: wrap_width.to_bits(),
+            ppp_bits: ui.ctx().pixels_per_point().to_bits(),
+            font_gen: crate::fonts::font_generation(),
+        };
+        if let Some((cached_key, galley)) = &self.galley_cache
+            && *cached_key == key
+        {
+            return Arc::clone(galley);
+        }
+        let mut job = (*shared_job).clone();
+        job.wrap.max_width = wrap_width;
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        self.galley_cache = Some((key, Arc::clone(&galley)));
+        galley
     }
 }
 
@@ -675,5 +789,32 @@ mod tests {
             }
             assert_eq!(cursor, text.len());
         }
+    }
+
+    #[test]
+    fn highlight_reuses_arc_without_cloning_and_detects_large_mid_frame_mutation() {
+        let mut hl = Highlighter::default();
+        let font = FontId::monospace(15.0);
+        let mut doc_a = "# Title\n".to_string();
+        doc_a.push_str(&"a".repeat(600));
+        doc_a.push_str("\nend");
+
+        let (j1, _) = hl.highlight_inner(10, &doc_a, ThemeId::ZenHorizon, &font, None, false);
+        let (j2, _) = hl.highlight_inner(10, &doc_a, ThemeId::ZenHorizon, &font, None, false);
+        assert!(Arc::ptr_eq(&j1, &j2), "同一版本应零拷贝复用 Arc<LayoutJob>");
+
+        // 大文档（>256 字节）同长度中间字符变更，且版本号未变但处于帧内二次布局态时，必须检测到变更
+        let mut doc_b = doc_a.clone();
+        let mid_idx = doc_b.len() / 2;
+        doc_b.replace_range(mid_idx..mid_idx + 1, "b");
+        assert_eq!(doc_a.len(), doc_b.len());
+
+        let (j3, _) = hl.highlight_inner(10, &doc_b, ThemeId::ZenHorizon, &font, None, true);
+        assert!(!Arc::ptr_eq(&j1, &j3), "帧内中间字符变更必须重建 LayoutJob");
+        assert_eq!(j3.text, doc_b);
+
+        // 版本号递增且文本未再变化时复用同一个 Arc
+        let (j4, _) = hl.highlight_inner(11, &doc_b, ThemeId::ZenHorizon, &font, None, false);
+        assert!(Arc::ptr_eq(&j3, &j4));
     }
 }

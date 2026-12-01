@@ -1,11 +1,24 @@
-//! 后台任务调度中心（HTML 导入 / 导出异步执行 + 完成提示条）。
+//! 后台任务调度中心（HTML 导入导出、异步图片编码写盘与大文件异步加载）。
 
+use crate::disk_watch::DiskState;
+use crate::encoding::DecodedText;
 use crate::import::ImportedDoc;
 use crate::theme::{self, STATUS_BAR_H};
 use crate::winutil;
 use eframe::egui::{self, Align2, Frame, Id, Margin, Stroke};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+
+pub enum FileLoadError {
+    Io(String),
+    UnrecognizedEncoding(PathBuf),
+}
+
+pub struct LoadedFileResult {
+    pub path: PathBuf,
+    pub silent: bool,
+    pub result: Result<(DecodedText, DiskState), FileLoadError>,
+}
 
 pub enum JobResult {
     ExportDone {
@@ -15,6 +28,14 @@ pub enum JobResult {
         removed_attrs: Vec<String>,
     },
     ImportDone(ImportedDoc),
+    ImageSaved {
+        path: PathBuf,
+    },
+    ImageSaveFailed {
+        path: PathBuf,
+        error: String,
+    },
+    FileLoaded(LoadedFileResult),
     Failed(String),
 }
 
@@ -26,6 +47,9 @@ pub struct LastExport {
 
 pub struct PollEvents {
     pub imports: Vec<ImportedDoc>,
+    pub saved_images: Vec<PathBuf>,
+    pub failed_image_saves: Vec<(PathBuf, String)>,
+    pub loaded_files: Vec<LoadedFileResult>,
     pub error: Option<String>,
 }
 
@@ -33,13 +57,22 @@ pub struct JobHub {
     tx: mpsc::Sender<JobResult>,
     rx: mpsc::Receiver<JobResult>,
     pub running: usize,
+    running_html: usize,
+    loading_files: Vec<PathBuf>,
     pub last_exported: Option<LastExport>,
 }
 
 impl Default for JobHub {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { tx, rx, running: 0, last_exported: None }
+        Self {
+            tx,
+            rx,
+            running: 0,
+            running_html: 0,
+            loading_files: Vec::new(),
+            last_exported: None,
+        }
     }
 }
 
@@ -55,12 +88,70 @@ fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
 
 impl JobHub {
     pub fn spawn(&mut self, ctx: egui::Context, work: impl FnOnce() -> JobResult + Send + 'static) {
+        self.running_html += 1;
+        self.spawn_inner(ctx, work, |msg| JobResult::Failed(format!("后台任务异常：{msg}")));
+    }
+
+    pub fn spawn_image_save(
+        &mut self,
+        ctx: egui::Context,
+        path: PathBuf,
+        work: impl FnOnce() -> Result<PathBuf, String> + Send + 'static,
+    ) {
+        let fallback_path = path.clone();
+        self.spawn_inner(
+            ctx,
+            move || match work() {
+                Ok(saved) => JobResult::ImageSaved { path: saved },
+                Err(error) => JobResult::ImageSaveFailed { path, error },
+            },
+            move |msg| JobResult::ImageSaveFailed {
+                path: fallback_path,
+                error: format!("后台任务异常：{msg}"),
+            },
+        );
+    }
+
+    pub fn spawn_file_load(
+        &mut self,
+        ctx: egui::Context,
+        path: PathBuf,
+        silent: bool,
+        work: impl FnOnce() -> Result<(DecodedText, DiskState), FileLoadError> + Send + 'static,
+    ) {
+        self.loading_files.push(path.clone());
+        let fallback_path = path.clone();
+        self.spawn_inner(
+            ctx,
+            move || JobResult::FileLoaded(LoadedFileResult { path, silent, result: work() }),
+            move |msg| {
+                JobResult::FileLoaded(LoadedFileResult {
+                    path: fallback_path,
+                    silent,
+                    result: Err(FileLoadError::Io(format!("读取文件异常：{msg}"))),
+                })
+            },
+        );
+    }
+
+    pub fn is_loading_file(&self, path: &Path) -> bool {
+        self.loading_files
+            .iter()
+            .any(|p| crate::sidebar::files::paths_eq(p, path))
+    }
+
+    fn spawn_inner(
+        &mut self,
+        ctx: egui::Context,
+        work: impl FnOnce() -> JobResult + Send + 'static,
+        on_panic: impl FnOnce(String) -> JobResult + Send + 'static,
+    ) {
         let tx = self.tx.clone();
         self.running += 1;
         std::thread::spawn(move || {
             let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
                 Ok(res) => res,
-                Err(payload) => JobResult::Failed(format!("后台任务异常：{}", panic_payload_to_string(payload))),
+                Err(payload) => on_panic(panic_payload_to_string(payload)),
             };
             let _ = tx.send(res);
             ctx.request_repaint();
@@ -69,6 +160,9 @@ impl JobHub {
 
     pub fn poll(&mut self) -> PollEvents {
         let mut imports = Vec::new();
+        let mut saved_images = Vec::new();
+        let mut failed_image_saves = Vec::new();
+        let mut loaded_files = Vec::new();
         let mut error = None;
         while let Ok(res) = self.rx.try_recv() {
             self.running = self.running.saturating_sub(1);
@@ -79,6 +173,7 @@ impl JobHub {
                     removed_tags,
                     removed_attrs,
                 } => {
+                    self.running_html = self.running_html.saturating_sub(1);
                     self.last_exported = Some(LastExport {
                         path,
                         warning: crate::export::format_export_warning(
@@ -88,15 +183,39 @@ impl JobHub {
                         ),
                     });
                 }
-                JobResult::ImportDone(doc) => imports.push(doc),
-                JobResult::Failed(e) => error = Some(e),
+                JobResult::ImportDone(doc) => {
+                    self.running_html = self.running_html.saturating_sub(1);
+                    imports.push(doc);
+                }
+                JobResult::ImageSaved { path } => saved_images.push(path),
+                JobResult::ImageSaveFailed { path, error } => failed_image_saves.push((path, error)),
+                JobResult::FileLoaded(loaded) => {
+                    if let Some(pos) = self
+                        .loading_files
+                        .iter()
+                        .position(|p| crate::sidebar::files::paths_eq(p, &loaded.path))
+                    {
+                        self.loading_files.remove(pos);
+                    }
+                    loaded_files.push(loaded);
+                }
+                JobResult::Failed(e) => {
+                    self.running_html = self.running_html.saturating_sub(1);
+                    error = Some(e);
+                }
             }
         }
-        PollEvents { imports, error }
+        PollEvents {
+            imports,
+            saved_images,
+            failed_image_saves,
+            loaded_files,
+            error,
+        }
     }
 
     pub fn has_banner(&self) -> bool {
-        self.running > 0 || self.last_exported.is_some()
+        self.running_html > 0 || !self.loading_files.is_empty() || self.last_exported.is_some()
     }
 
     pub fn floating_banner_ui(&mut self, ctx: &egui::Context) {
@@ -116,7 +235,16 @@ impl JobHub {
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         let Some(exported) = self.last_exported.clone() else {
-                            if self.running > 0 {
+                            if let Some(path) = self.loading_files.first() {
+                                let name = path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| path.display().to_string());
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(format!("正在读取文件：{name}…"));
+                                });
+                            } else if self.running_html > 0 {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     ui.label("正在后台处理 HTML 任务…");
@@ -235,5 +363,47 @@ mod tests {
         assert!(warn.contains("<script>"));
         assert!(warn.contains("<iframe>"));
         assert!(warn.contains("onerror"));
+    }
+
+    #[test]
+    fn file_load_and_image_save_jobs_update_loading_state_and_events() {
+        let mut hub = JobHub::default();
+        let target = PathBuf::from(r"C:\tmp\large.md");
+        hub.spawn_file_load(egui::Context::default(), target.clone(), false, || {
+            Err(FileLoadError::Io("simulated".into()))
+        });
+        assert!(hub.is_loading_file(&target));
+        assert!(hub.has_banner());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut loaded = Vec::new();
+        while Instant::now() < deadline {
+            let ev = hub.poll();
+            loaded.extend(ev.loaded_files);
+            if !loaded.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(loaded.len(), 1);
+        assert!(!hub.is_loading_file(&target));
+        assert!(!hub.has_banner());
+
+        let img_path = PathBuf::from(r"C:\tmp\assets\paste_1.png");
+        let img_ret = img_path.clone();
+        hub.spawn_image_save(egui::Context::default(), img_path.clone(), move || Ok(img_ret));
+        assert!(!hub.has_banner(), "后台图片落盘不应触发 HTML 任务浮条");
+
+        let deadline2 = Instant::now() + Duration::from_secs(5);
+        let mut saved = Vec::new();
+        while Instant::now() < deadline2 {
+            let ev = hub.poll();
+            saved.extend(ev.saved_images);
+            if !saved.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(saved, vec![img_path]);
     }
 }

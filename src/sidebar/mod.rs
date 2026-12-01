@@ -13,8 +13,13 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame,
 use files::{FilesAction, FilesState};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use outline::OutlineState;
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(400);
+const ROOT_SWITCH_DELAY: Duration = Duration::from_secs(1);
 
 pub enum SidebarAction {
     OpenFile(PathBuf),
@@ -35,6 +40,36 @@ pub struct SidebarState {
     prev_focused: bool,
     watcher_warned: bool,
     pending_watcher_warning: bool,
+    pending_fs_paths: Vec<PathBuf>,
+    pending_fs_set: HashSet<PathBuf>,
+    pending_fs_last_event: Option<Instant>,
+    pending_articles_dirty: bool,
+    last_raw_root: Option<PathBuf>,
+    last_clean_root: Option<PathBuf>,
+    pending_root_switch: Option<(Option<PathBuf>, Instant)>,
+}
+
+pub(crate) fn path_affects_articles(
+    watch_root: Option<&Path>,
+    path: &Path,
+    has_cached_under: impl Fn(&Path) -> bool,
+) -> bool {
+    let rel = watch_root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
+    for comp in rel.components() {
+        if let Component::Normal(seg) = comp {
+            let s = seg.to_string_lossy();
+            if s.starts_with('.') || matches!(s.as_ref(), "node_modules" | "target") {
+                return false;
+            }
+        }
+    }
+    if files::is_markdown_file(path) || path.is_dir() {
+        return true;
+    }
+    if !path.exists() {
+        return has_cached_under(path) || path.extension().is_none();
+    }
+    false
 }
 
 impl SidebarState {
@@ -42,37 +77,83 @@ impl SidebarState {
         std::mem::take(&mut self.pending_watcher_warning)
     }
 
+    #[allow(dead_code)]
     pub fn sync_root(&mut self, ctx: &egui::Context, root: Option<&Path>) {
-        let clean = root.map(winutil::clean_path);
-        if self.watch_root != clean {
-            self.watch_root = clean.clone();
-            self.watcher = None;
-            self.watch_rx = None;
-            if let Some(dir) = &clean {
-                let (tx, rx) = mpsc::channel();
-                let ctx2 = ctx.clone();
-                let watcher_res = notify::recommended_watcher(move |res: notify::Result<Event>| {
-                    if let Ok(ev) = res
-                        && !ev.paths.is_empty()
-                    {
-                        let _ = tx.send(ev.paths);
-                        ctx2.request_repaint();
-                    }
-                })
-                .and_then(|mut w| {
-                    w.watch(dir, RecursiveMode::Recursive)?;
-                    Ok(w)
-                });
-                match watcher_res {
-                    Ok(w) => {
-                        self.watcher = Some(w);
-                        self.watch_rx = Some(rx);
-                    }
-                    Err(_) => {
-                        if !self.watcher_warned {
-                            self.watcher_warned = true;
-                            self.pending_watcher_warning = true;
-                        }
+        self.sync_root_with_policy(ctx, root, true);
+    }
+
+    pub fn sync_root_with_policy(&mut self, ctx: &egui::Context, root: Option<&Path>, immediate: bool) {
+        let clean = if self.last_raw_root.as_deref() == root {
+            self.last_clean_root.clone()
+        } else {
+            let c = root.map(winutil::clean_path);
+            self.last_raw_root = root.map(Path::to_path_buf);
+            self.last_clean_root = c.clone();
+            c
+        };
+
+        if self.watch_root == clean {
+            self.pending_root_switch = None;
+            return;
+        }
+
+        if immediate || self.watch_root.is_none() {
+            self.pending_root_switch = None;
+            self.apply_root_now(ctx, clean);
+            return;
+        }
+
+        let now = Instant::now();
+        match &self.pending_root_switch {
+            Some((target, since)) if *target == clean => {
+                let elapsed = now.saturating_duration_since(*since);
+                if elapsed >= ROOT_SWITCH_DELAY {
+                    self.pending_root_switch = None;
+                    self.apply_root_now(ctx, clean);
+                } else {
+                    ctx.request_repaint_after(ROOT_SWITCH_DELAY - elapsed);
+                }
+            }
+            _ => {
+                self.pending_root_switch = Some((clean, now));
+                ctx.request_repaint_after(ROOT_SWITCH_DELAY);
+            }
+        }
+    }
+
+    fn apply_root_now(&mut self, ctx: &egui::Context, clean: Option<PathBuf>) {
+        self.watch_root = clean.clone();
+        self.watcher = None;
+        self.watch_rx = None;
+        self.pending_fs_paths.clear();
+        self.pending_fs_set.clear();
+        self.pending_fs_last_event = None;
+        self.pending_articles_dirty = false;
+
+        if let Some(dir) = &clean {
+            let (tx, rx) = mpsc::channel();
+            let ctx2 = ctx.clone();
+            let watcher_res = notify::recommended_watcher(move |res: notify::Result<Event>| {
+                if let Ok(ev) = res
+                    && !ev.paths.is_empty()
+                {
+                    let _ = tx.send(ev.paths);
+                    ctx2.request_repaint();
+                }
+            })
+            .and_then(|mut w| {
+                w.watch(dir, RecursiveMode::Recursive)?;
+                Ok(w)
+            });
+            match watcher_res {
+                Ok(w) => {
+                    self.watcher = Some(w);
+                    self.watch_rx = Some(rx);
+                }
+                Err(_) => {
+                    if !self.watcher_warned {
+                        self.watcher_warned = true;
+                        self.pending_watcher_warning = true;
                     }
                 }
             }
@@ -82,19 +163,46 @@ impl SidebarState {
     }
 
     pub fn poll_watchers(&mut self, ctx: &egui::Context) -> Vec<PathBuf> {
-        let mut any_fs_change = false;
-        let mut changed_paths = Vec::new();
+        let now = Instant::now();
         if let Some(rx) = &self.watch_rx {
+            let mut got_batch = false;
             while let Ok(paths) = rx.try_recv() {
-                any_fs_change = true;
+                got_batch = true;
                 for p in paths {
-                    self.files.mark_dirty(&p);
-                    changed_paths.push(p);
+                    let clean = winutil::clean_path(&p);
+                    if !self.pending_articles_dirty
+                        && path_affects_articles(self.watch_root.as_deref(), &clean, |pfx| {
+                            self.articles.has_article_under(pfx)
+                        })
+                    {
+                        self.pending_articles_dirty = true;
+                    }
+                    if self.pending_fs_set.insert(clean.clone()) {
+                        self.pending_fs_paths.push(clean);
+                    }
                 }
             }
+            if got_batch {
+                self.pending_fs_last_event = Some(now);
+            }
         }
-        if any_fs_change {
-            self.articles.trigger_scan(ctx);
+
+        let mut changed_paths = Vec::new();
+        if let Some(last) = self.pending_fs_last_event {
+            let elapsed = now.saturating_duration_since(last);
+            if elapsed < WATCH_DEBOUNCE {
+                ctx.request_repaint_after(WATCH_DEBOUNCE - elapsed);
+            } else {
+                self.pending_fs_last_event = None;
+                self.pending_fs_set.clear();
+                changed_paths = std::mem::take(&mut self.pending_fs_paths);
+                for p in &changed_paths {
+                    self.files.mark_dirty(p);
+                }
+                if std::mem::take(&mut self.pending_articles_dirty) {
+                    self.articles.trigger_scan(ctx);
+                }
+            }
         }
 
         let focused = ctx.input(|i| i.focused);
@@ -270,5 +378,102 @@ mod tests {
 
         sb.sync_root(&ctx, Some(&missing2));
         assert!(!sb.take_watcher_warning(), "后续失败不应再提示");
+    }
+
+    #[test]
+    fn path_affects_articles_ignores_images_and_hidden_dirs_but_keeps_markdown() {
+        let root = std::env::temp_dir().join(format!("thundermd_mod_filter_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("assets");
+        let hidden = root.join(".git");
+        let sub = root.join("notes");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+
+        let png = assets.join("shot.png");
+        let md = sub.join("post.md");
+        let git_idx = hidden.join("index");
+        std::fs::write(&png, b"png").unwrap();
+        std::fs::write(&md, b"# post").unwrap();
+        std::fs::write(&git_idx, b"idx").unwrap();
+
+        assert!(!path_affects_articles(Some(&root), &png, |_| false));
+        assert!(!path_affects_articles(Some(&root), &git_idx, |_| false));
+        assert!(path_affects_articles(Some(&root), &md, |_| false));
+        assert!(path_affects_articles(Some(&root), &sub, |_| false));
+
+        // 即使根目录本身在临时目录里，删除的已知文章目录仍应触发文章扫描
+        let removed_dir = root.join("deleted_sub");
+        assert!(path_affects_articles(Some(&root), &removed_dir, |_| false));
+        let removed_png = assets.join("gone.png");
+        assert!(!path_affects_articles(Some(&root), &removed_png, |_| false));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn poll_watchers_debounces_events_for_400ms() {
+        let root = std::env::temp_dir().join(format!("thundermd_watch_debounce_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        let mut sb = SidebarState::default();
+        sb.sync_root(&ctx, Some(&root));
+        sb.watch_rx = Some(rx);
+
+        let png = root.join("a.png");
+        tx.send(vec![png.clone(), png.clone()]).unwrap();
+        let immediate = sb.poll_watchers(&ctx);
+        assert!(immediate.is_empty(), "400ms 防抖窗口内不应立即触发刷新");
+        assert_eq!(sb.pending_fs_paths.len(), 1);
+        assert!(!sb.pending_articles_dirty);
+
+        // 手动回拨时间戳模拟安静超过 400ms
+        sb.pending_fs_last_event = Some(Instant::now() - Duration::from_millis(450));
+        let flushed = sb.poll_watchers(&ctx);
+        assert_eq!(flushed.len(), 1);
+        assert!(!sb.pending_articles_dirty);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_immediate_root_switch_delays_1s_and_cancels_when_returning() {
+        let root = std::env::temp_dir().join(format!("thundermd_root_delay_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir_a = root.join("a");
+        let dir_b = root.join("b");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut sb = SidebarState::default();
+
+        // 首次从 None 切换到 dir_a：立即生效
+        sb.sync_root_with_policy(&ctx, Some(&dir_a), false);
+        assert_eq!(sb.watch_root, Some(winutil::clean_path(&dir_a)));
+
+        // 短暂切到 dir_b 后在 1 秒内切回 dir_a：不应切换 watch_root，也不重建 watcher
+        sb.sync_root_with_policy(&ctx, Some(&dir_b), false);
+        assert_eq!(sb.watch_root, Some(winutil::clean_path(&dir_a)));
+        assert!(sb.pending_root_switch.is_some());
+
+        sb.sync_root_with_policy(&ctx, Some(&dir_a), false);
+        assert_eq!(sb.watch_root, Some(winutil::clean_path(&dir_a)));
+        assert!(sb.pending_root_switch.is_none());
+
+        // 再次切到 dir_b 并等待超过 1 秒：应真正切换
+        sb.sync_root_with_policy(&ctx, Some(&dir_b), false);
+        if let Some((_, since)) = &mut sb.pending_root_switch {
+            *since -= Duration::from_secs(2);
+        }
+        sb.sync_root_with_policy(&ctx, Some(&dir_b), false);
+        assert_eq!(sb.watch_root, Some(winutil::clean_path(&dir_b)));
+        assert!(sb.pending_root_switch.is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

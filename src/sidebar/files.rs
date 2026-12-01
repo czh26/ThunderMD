@@ -6,6 +6,7 @@ use eframe::egui::{self, pos2, vec2, CursorIcon, Key, Rect, Sense};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc};
 
 #[derive(Clone, Debug)]
 pub struct FsEntry {
@@ -16,14 +17,31 @@ pub struct FsEntry {
 
 #[derive(Default)]
 struct DirState {
-    children: Option<Vec<FsEntry>>,
+    children: Option<Arc<[FsEntry]>>,
     expanded: bool,
+    dirty: bool,
+    loading: bool,
+}
+
+struct DirLoadReq {
+    generation: u64,
+    dir: PathBuf,
+    ctx: egui::Context,
+}
+
+struct DirLoadRes {
+    generation: u64,
+    dir: PathBuf,
+    entries: Arc<[FsEntry]>,
 }
 
 #[derive(Default)]
 pub struct FilesState {
     pub root: Option<PathBuf>,
     dirs: HashMap<PathBuf, DirState>,
+    req_tx: Option<mpsc::Sender<DirLoadReq>>,
+    res_rx: Option<mpsc::Receiver<DirLoadRes>>,
+    root_gen: u64,
     renaming: Option<(PathBuf, String, bool)>,
     creating: Option<(PathBuf, bool, String, bool)>,
     confirm_delete: Option<(PathBuf, bool)>,
@@ -111,44 +129,123 @@ impl FilesState {
         if self.root == clean {
             return;
         }
+        self.root_gen = self.root_gen.wrapping_add(1);
         self.root = clean.clone();
         self.dirs.clear();
         self.renaming = None;
         self.creating = None;
         self.confirm_delete = None;
         if let Some(r) = clean {
-            self.dirs.insert(r, DirState { children: None, expanded: true });
+            self.dirs.insert(
+                r,
+                DirState {
+                    children: None,
+                    expanded: true,
+                    dirty: true,
+                    loading: false,
+                },
+            );
         }
     }
 
     pub fn mark_dirty(&mut self, path: &Path) {
         let clean = winutil::clean_path(path);
         if let Some(st) = self.dirs.get_mut(&clean) {
-            st.children = None;
+            st.dirty = true;
         }
         if let Some(parent) = clean.parent()
             && let Some(st) = self.dirs.get_mut(parent)
         {
-            st.children = None;
+            st.dirty = true;
         }
     }
 
     pub fn refresh_expanded(&mut self) {
         for st in self.dirs.values_mut() {
             if st.expanded {
-                st.children = None;
+                st.dirty = true;
             }
         }
     }
 
-    fn ensure_loaded(&mut self, dir: &Path) {
+    fn ensure_worker(&mut self) {
+        if self.req_tx.is_some() {
+            return;
+        }
+        let (req_tx, req_rx) = mpsc::channel::<DirLoadReq>();
+        let (res_tx, res_rx) = mpsc::channel::<DirLoadRes>();
+        std::thread::spawn(move || {
+            while let Ok(req) = req_rx.recv() {
+                let entries = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    Arc::<[FsEntry]>::from(read_dir_entries(&req.dir))
+                }))
+                .unwrap_or_else(|_| Arc::from([]));
+                let _ = res_tx.send(DirLoadRes {
+                    generation: req.generation,
+                    dir: req.dir,
+                    entries,
+                });
+                req.ctx.request_repaint();
+            }
+        });
+        self.req_tx = Some(req_tx);
+        self.res_rx = Some(res_rx);
+    }
+
+    fn request_load(&mut self, ctx: &egui::Context, dir: &Path) {
+        self.ensure_worker();
         let st = self.dirs.entry(dir.to_path_buf()).or_default();
-        if st.children.is_none() {
-            st.children = Some(read_dir_entries(dir));
+        st.dirty = false;
+        st.loading = true;
+        let req = DirLoadReq {
+            generation: self.root_gen,
+            dir: dir.to_path_buf(),
+            ctx: ctx.clone(),
+        };
+        if let Some(tx) = &self.req_tx
+            && tx.send(req).is_err()
+        {
+            self.req_tx = None;
+            self.res_rx = None;
+            if let Some(st) = self.dirs.get_mut(dir) {
+                st.loading = false;
+                st.dirty = true;
+            }
+        }
+    }
+
+    pub fn poll(&mut self) {
+        let mut disconnected = false;
+        if let Some(rx) = &self.res_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(res) => {
+                        if res.generation == self.root_gen
+                            && let Some(st) = self.dirs.get_mut(&res.dir)
+                        {
+                            st.children = Some(res.entries);
+                            st.loading = false;
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if disconnected {
+            self.req_tx = None;
+            self.res_rx = None;
+            for st in self.dirs.values_mut() {
+                st.loading = false;
+            }
         }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, active_path: Option<&Path>) -> Option<FilesAction> {
+        self.poll();
         let mut action: Option<FilesAction> = None;
 
         let Some(root) = self.root.clone() else {
@@ -201,8 +298,14 @@ impl FilesState {
         active_path: Option<&Path>,
         action: &mut Option<FilesAction>,
     ) {
-        self.ensure_loaded(dir);
-        let entries = self.dirs.get(dir).and_then(|s| s.children.clone()).unwrap_or_default();
+        let need_load = {
+            let st = self.dirs.entry(dir.to_path_buf()).or_default();
+            (st.dirty || st.children.is_none()) && !st.loading
+        };
+        if need_load {
+            self.request_load(ui.ctx(), dir);
+        }
+        let entries = self.dirs.get(dir).and_then(|s| s.children.as_ref().map(Arc::clone));
 
         // 若正在此目录下新建文件/文件夹，在顶部渲染行内输入框
         let creating_here = self.creating.as_ref().is_some_and(|(p, _, _, _)| p == dir);
@@ -210,7 +313,15 @@ impl FilesState {
             self.render_creating_row(ui, depth);
         }
 
-        for entry in entries {
+        let Some(entries) = entries else {
+            ui.horizontal(|ui| {
+                ui.add_space(depth as f32 * 14.0 + 14.0);
+                ui.weak("加载中…");
+            });
+            return;
+        };
+
+        for entry in entries.iter() {
             if entry.is_dir {
                 let expanded = self.dirs.get(&entry.path).is_some_and(|s| s.expanded);
                 let is_renaming = self.renaming.as_ref().is_some_and(|(p, _, _)| p == &entry.path);
@@ -265,7 +376,7 @@ impl FilesState {
                         let st = self.dirs.entry(entry.path.clone()).or_default();
                         st.expanded = !st.expanded;
                         if st.expanded {
-                            st.children = None;
+                            st.dirty = true;
                         }
                     }
                 }
@@ -586,5 +697,98 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&c).unwrap(), "content a");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn async_dir_load_shows_loading_then_reuses_arc_and_ignores_stale_generation() {
+        let root = std::env::temp_dir().join(format!("thundermd_files_async_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let root_a = root.join("a");
+        let root_b = root.join("b");
+        std::fs::create_dir_all(&root_a).unwrap();
+        std::fs::create_dir_all(&root_b).unwrap();
+        std::fs::write(root_a.join("10.md"), "10").unwrap();
+        std::fs::write(root_a.join("2.md"), "2").unwrap();
+        std::fs::write(root_b.join("only_b.md"), "b").unwrap();
+
+        let ctx = egui::Context::default();
+        let mut files = FilesState::default();
+        files.set_root(Some(&root_a));
+
+        let frame = |fs: &mut FilesState| -> Vec<String> {
+            let mut texts = Vec::new();
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 400.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = fs.ui(ui, &ctx, None);
+                });
+            });
+            out.textures_delta.clear();
+            fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+                match s {
+                    egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                    egui::Shape::Vec(v) => {
+                        for x in v {
+                            walk(x, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for cs in &out.shapes {
+                walk(&cs.shape, &mut texts);
+            }
+            texts
+        };
+
+        // 首帧尚未完成后台读取时应显示“加载中…”
+        let first_texts = frame(&mut files);
+        assert!(
+            first_texts.iter().any(|t| t.contains("加载中")),
+            "expected loading indicator, got {first_texts:?}"
+        );
+
+        let clean_a = winutil::clean_path(&root_a);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            files.poll();
+            if files.dirs.get(&clean_a).and_then(|d| d.children.as_ref()).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let loaded_texts = frame(&mut files);
+        assert!(loaded_texts.iter().any(|t| t.contains("2.md")));
+        assert!(loaded_texts.iter().any(|t| t.contains("10.md")));
+        let arc_1 = Arc::clone(files.dirs.get(&clean_a).unwrap().children.as_ref().unwrap());
+
+        // 空闲帧应复用同一个 Arc<[FsEntry]>（零分配）
+        let _ = frame(&mut files);
+        let arc_2 = Arc::clone(files.dirs.get(&clean_a).unwrap().children.as_ref().unwrap());
+        assert!(Arc::ptr_eq(&arc_1, &arc_2));
+        assert_eq!(arc_1[0].name, "2.md");
+        assert_eq!(arc_1[1].name, "10.md");
+
+        // 切换 root 后，旧 generation 的后台结果不得污染新 root
+        let stale_gen = files.root_gen;
+        files.set_root(Some(&root_b));
+        assert_ne!(files.root_gen, stale_gen);
+        let clean_b = winutil::clean_path(&root_b);
+        let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline2 {
+            let texts = frame(&mut files);
+            if texts.iter().any(|t| t.contains("only_b.md")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(files.dirs.contains_key(&clean_b));
+        assert!(!files.dirs.contains_key(&clean_a));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

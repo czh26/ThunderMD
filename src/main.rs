@@ -169,7 +169,7 @@ fn main() -> eframe::Result {
         size[1] = h.parse().unwrap_or(800.0);
     }
     let is_automated = winutil::app_env_os("SCREENSHOT").is_some()
-        || winutil::app_env("BENCH").as_deref() == Some("typing")
+        || matches!(winutil::app_env("BENCH").as_deref(), Some("typing" | "idle"))
         || winutil::app_env("ZOOM").is_some()
         || has_w
         || has_h;

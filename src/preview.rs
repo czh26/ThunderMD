@@ -3,14 +3,18 @@
 //! - 只渲染视口附近的顶层块（其余用上一帧测得的高度占位），大文档也能流畅滚动
 //! - 链接 / 脚注 / 目录可点击，任务列表复选框可直接勾选（会回写源码）
 
+use crate::html_inline::MediaKind;
 use crate::markdown::{self, bold_family, Block, Chunk, Doc, Inline, Rich, Target, Theme};
-use crate::media;
+use crate::media::{self, MediaCard};
 use crate::theme::{self, ThemeId};
 use eframe::egui::{
     self, pos2, text::CCursor, vec2, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Galley, Rect, RichText,
     Sense, Stroke, StrokeKind, UiBuilder,
 };
 use pulldown_cmark::{Alignment, BlockQuoteKind};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,16 +33,205 @@ pub struct PreviewOptions<'a> {
     pub code_line_numbers: bool,
     pub max_content_width: f32,
     pub allow_local_open: bool,
+    pub pending_images: Option<&'a [PathBuf]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct PreviewStyleKey {
+    theme_id: ThemeId,
+    font_size_bits: u32,
+    line_height_bits: u32,
+    para_spacing_bits: u32,
+    code_line_numbers: bool,
+    ppp_bits: u32,
+    font_gen: u64,
 }
 
 #[derive(Default)]
 pub struct PreviewState {
     doc_key: u64,
-    heights: Vec<Option<f32>>,
+    has_layout: bool,
+    style_key: PreviewStyleKey,
     heights_width: f32,
+    block_hashes: Vec<u64>,
+    heights: Vec<Option<f32>>,
+    height_by_hash: HashMap<u64, f32>,
     scroll_to: Option<String>,
     scroll_to_block: Option<usize>,
     pub top_block_idx: usize,
+}
+
+fn hash_layout_job(job: &egui::text::LayoutJob, h: &mut DefaultHasher) {
+    job.text.hash(h);
+    job.sections.len().hash(h);
+    for s in &job.sections {
+        s.byte_range.start.0.hash(h);
+        s.byte_range.end.0.hash(h);
+        s.leading_space.to_bits().hash(h);
+        s.format.font_id.size.to_bits().hash(h);
+        s.format.font_id.family.hash(h);
+        s.format.italics.hash(h);
+        s.format.line_height.map(f32::to_bits).hash(h);
+    }
+}
+
+fn hash_inline(inl: &Inline, h: &mut DefaultHasher) {
+    inl.chunks.len().hash(h);
+    for ch in &inl.chunks {
+        match ch {
+            Chunk::Text(rich) => {
+                0u8.hash(h);
+                hash_layout_job(&rich.job, h);
+            }
+            Chunk::Image { url, alt, title, width, height, link } => {
+                1u8.hash(h);
+                url.hash(h);
+                alt.hash(h);
+                title.hash(h);
+                width.map(f32::to_bits).hash(h);
+                height.map(f32::to_bits).hash(h);
+                link.is_some().hash(h);
+            }
+            Chunk::Media(card) => {
+                2u8.hash(h);
+                hash_media_card(card, h);
+            }
+        }
+    }
+}
+
+fn hash_media_card(card: &MediaCard, h: &mut DefaultHasher) {
+    match card.kind {
+        MediaKind::Video => 0u8.hash(h),
+        MediaKind::Audio => 1u8.hash(h),
+    }
+    card.url.hash(h);
+    card.title.hash(h);
+    card.poster.hash(h);
+}
+
+fn hash_block_inner(block: &Block, doc: &Doc, h: &mut DefaultHasher) {
+    match block {
+        Block::Heading { level, inline, anchor } => {
+            0u8.hash(h);
+            level.hash(h);
+            anchor.hash(h);
+            hash_inline(inline, h);
+        }
+        Block::Paragraph(inline) => {
+            1u8.hash(h);
+            hash_inline(inline, h);
+        }
+        Block::Code { lang, code } => {
+            2u8.hash(h);
+            lang.hash(h);
+            code.hash(h);
+        }
+        Block::Quote { kind, blocks } => {
+            3u8.hash(h);
+            kind.map(|k| match k {
+                BlockQuoteKind::Note => 0u8,
+                BlockQuoteKind::Tip => 1u8,
+                BlockQuoteKind::Important => 2u8,
+                BlockQuoteKind::Warning => 3u8,
+                BlockQuoteKind::Caution => 4u8,
+            })
+            .hash(h);
+            blocks.len().hash(h);
+            for (i, b) in blocks.iter().enumerate() {
+                (i == 0).hash(h);
+                hash_block_inner(b, doc, h);
+            }
+        }
+        Block::List { start, items } => {
+            4u8.hash(h);
+            start.hash(h);
+            items.len().hash(h);
+            for item in items {
+                // 故意忽略源码字节偏移 off：前文增删不会影响后文任务项的渲染高度
+                item.task.map(|(checked, _off)| checked).hash(h);
+                item.blocks.len().hash(h);
+                for (i, b) in item.blocks.iter().enumerate() {
+                    (i == 0).hash(h);
+                    hash_block_inner(b, doc, h);
+                }
+            }
+        }
+        Block::Rule => 5u8.hash(h),
+        Block::Table { aligns, head, rows } => {
+            6u8.hash(h);
+            aligns.len().hash(h);
+            for a in aligns {
+                match a {
+                    Alignment::None => 0u8,
+                    Alignment::Left => 1u8,
+                    Alignment::Center => 2u8,
+                    Alignment::Right => 3u8,
+                }
+                .hash(h);
+            }
+            head.len().hash(h);
+            for cell in head {
+                hash_inline(cell, h);
+            }
+            rows.len().hash(h);
+            for row in rows {
+                row.len().hash(h);
+                for cell in row {
+                    hash_inline(cell, h);
+                }
+            }
+        }
+        Block::FrontMatter(job) => {
+            7u8.hash(h);
+            hash_layout_job(job, h);
+        }
+        Block::Toc => {
+            8u8.hash(h);
+            doc.headings.len().hash(h);
+            for hd in &doc.headings {
+                hd.level.hash(h);
+                hd.text.hash(h);
+                hd.anchor.hash(h);
+            }
+        }
+        Block::Details { id, summary, default_open, blocks } => {
+            9u8.hash(h);
+            id.hash(h);
+            summary.hash(h);
+            default_open.hash(h);
+            blocks.len().hash(h);
+            for (i, b) in blocks.iter().enumerate() {
+                (i == 0).hash(h);
+                hash_block_inner(b, doc, h);
+            }
+        }
+        Block::Aligned { align, blocks } => {
+            10u8.hash(h);
+            match align {
+                Align::Min => 0u8,
+                Align::Center => 1u8,
+                Align::Max => 2u8,
+            }
+            .hash(h);
+            blocks.len().hash(h);
+            for (i, b) in blocks.iter().enumerate() {
+                (i == 0).hash(h);
+                hash_block_inner(b, doc, h);
+            }
+        }
+        Block::Media(card) => {
+            11u8.hash(h);
+            hash_media_card(card, h);
+        }
+    }
+}
+
+fn hash_block(block: &Block, doc: &Doc, is_first: bool) -> u64 {
+    let mut h = DefaultHasher::new();
+    is_first.hash(&mut h);
+    hash_block_inner(block, doc, &mut h);
+    h.finish()
 }
 
 struct Rcx<'a> {
@@ -55,6 +248,7 @@ struct Rcx<'a> {
     code_line_numbers: bool,
     align: Option<Align>,
     allow_local_open: bool,
+    pending_images: Option<&'a [PathBuf]>,
 }
 
 impl Rcx<'_> {
@@ -118,8 +312,15 @@ pub fn resolve_path(p: &str, base: Option<&Path>) -> PathBuf {
     }
 }
 
-fn file_uri(p: &Path) -> String {
-    format!("file://{}", p.to_string_lossy().replace('\\', "/"))
+pub fn file_uri(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    if let Some(unc) = s.strip_prefix("//") {
+        format!("file://{unc}")
+    } else if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
 }
 
 impl PreviewState {
@@ -131,6 +332,12 @@ impl PreviewState {
         self.scroll_to_block = Some(idx);
     }
 
+    pub fn invalidate_heights(&mut self) {
+        self.heights.clear();
+        self.height_by_hash.clear();
+        self.has_layout = false;
+    }
+
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -140,12 +347,28 @@ impl PreviewState {
         doc_key: u64,
         opts: PreviewOptions<'_>,
     ) -> Actions {
-        if self.doc_key != doc_key {
-            self.doc_key = doc_key;
-            self.heights.clear();
-        }
+        let cur_style_key = PreviewStyleKey {
+            theme_id: th.theme_id,
+            font_size_bits: th.size.to_bits(),
+            line_height_bits: th.line_height_factor.to_bits(),
+            para_spacing_bits: th.para_spacing.to_bits(),
+            code_line_numbers: opts.code_line_numbers,
+            ppp_bits: ui.ctx().pixels_per_point().to_bits(),
+            font_gen: crate::fonts::font_generation(),
+        };
 
-        let Self { heights, heights_width, scroll_to, scroll_to_block, top_block_idx, .. } = self;
+        let Self {
+            doc_key: cached_doc_key,
+            has_layout,
+            style_key,
+            heights_width,
+            block_hashes,
+            heights,
+            height_by_hash,
+            scroll_to,
+            scroll_to_block,
+            top_block_idx,
+        } = self;
         let mut actions = Actions::default();
         let mut nav: Option<String> = None;
         let force = scroll_to.is_some() || scroll_to_block.is_some();
@@ -173,9 +396,40 @@ impl PreviewState {
                             }
                             ui.vertical(|ui| {
                                 ui.set_width(width);
-                                if heights.len() != doc.blocks.len() || (width - *heights_width).abs() > 0.5 {
-                                    *heights = vec![None; doc.blocks.len()];
+                                if !*has_layout || *style_key != cur_style_key || (width - *heights_width).abs() > 0.5 {
+                                    height_by_hash.clear();
+                                    *style_key = cur_style_key;
                                     *heights_width = width;
+                                    *has_layout = true;
+                                    *block_hashes = doc
+                                        .blocks
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, b)| hash_block(b, doc, i == 0))
+                                        .collect();
+                                    *heights = vec![None; doc.blocks.len()];
+                                    *cached_doc_key = doc_key;
+                                } else if *cached_doc_key != doc_key
+                                    || heights.len() != doc.blocks.len()
+                                    || block_hashes.len() != doc.blocks.len()
+                                {
+                                    let new_hashes: Vec<u64> = doc
+                                        .blocks
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, b)| hash_block(b, doc, i == 0))
+                                        .collect();
+                                    let mut new_heights = Vec::with_capacity(new_hashes.len());
+                                    for &h in &new_hashes {
+                                        new_heights.push(height_by_hash.get(&h).copied());
+                                    }
+                                    if height_by_hash.len() > new_hashes.len().saturating_mul(2).max(256) {
+                                        let keep: HashSet<u64> = new_hashes.iter().copied().collect();
+                                        height_by_hash.retain(|k, _| keep.contains(k));
+                                    }
+                                    *block_hashes = new_hashes;
+                                    *heights = new_heights;
+                                    *cached_doc_key = doc_key;
                                 }
                                 let mut rcx = Rcx {
                                     th,
@@ -191,6 +445,7 @@ impl PreviewState {
                                     code_line_numbers: opts.code_line_numbers,
                                     align: None,
                                     allow_local_open: opts.allow_local_open,
+                                    pending_images: opts.pending_images,
                                 };
                                 for (i, block) in doc.blocks.iter().enumerate() {
                                     let y = ui.cursor().top() - origin;
@@ -209,7 +464,9 @@ impl PreviewState {
                                     rcx.scroll_sub_idx = 0;
                                     render_block(ui, block, &mut rcx, i == 0);
                                     let end = ui.cursor().top();
-                                    heights[i] = Some(end - start);
+                                    let measured = end - start;
+                                    heights[i] = Some(measured);
+                                    height_by_hash.insert(block_hashes[i], measured);
                                     if first_visible.is_none() && (end - origin) >= viewport.top() {
                                         first_visible = Some(i);
                                     }
@@ -267,6 +524,7 @@ pub fn render_doc_inline(
         code_line_numbers: opts.code_line_numbers,
         align: None,
         allow_local_open: opts.allow_local_open,
+        pending_images: opts.pending_images,
     };
     for (i, b) in doc.blocks.iter().enumerate() {
         rcx.block_idx = i;
@@ -761,23 +1019,44 @@ struct ImageRef<'a> {
 fn render_image(ui: &mut egui::Ui, im: ImageRef<'_>, rcx: &mut Rcx) -> Rect {
     let ImageRef { url, alt, title, width, height, link } = im;
     let mut local_fallback = false;
-    let uri = if url.starts_with("bytes://") {
+    let (uri, is_pending) = if url.starts_with("bytes://") {
         if url.starts_with("bytes://thundermd/") {
             crate::manual::ensure_demo_images(ui.ctx());
         }
-        url.to_string()
+        (url.to_string(), false)
     } else if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://") {
-        url.to_string()
+        (url.to_string(), false)
     } else {
         let p = resolve_path(&markdown::percent_decode(url), rcx.base_dir);
-        if !rcx.allow_local_open && !p.is_file() {
+        let pending = rcx.pending_images.is_some_and(|list| {
+            list.iter()
+                .any(|pending_p| crate::sidebar::files::paths_eq(pending_p, &p))
+        });
+        if pending {
+            (file_uri(&p), true)
+        } else if !rcx.allow_local_open && !p.is_file() {
             crate::manual::ensure_demo_images(ui.ctx());
             local_fallback = true;
-            "bytes://thundermd/local-demo.png".to_string()
+            ("bytes://thundermd/local-demo.png".to_string(), false)
         } else {
-            file_uri(&p)
+            (file_uri(&p), false)
         }
     };
+    if is_pending {
+        let resp = egui::Frame::new()
+            .fill(rcx.th.panel_bg)
+            .stroke(Stroke::new(1.0, rcx.th.border))
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("正在保存图片…").color(rcx.th.weak));
+                });
+            })
+            .response;
+        return resp.rect;
+    }
     let avail = ui.available_width();
     let mut img = egui::Image::new(uri).corner_radius(4);
     img = match (width, height) {
@@ -1112,6 +1391,7 @@ mod tests {
             code_line_numbers: true,
             max_content_width: 0.0,
             allow_local_open: true,
+            pending_images: None,
         };
 
         let run = |preview: &mut PreviewState, doc: &Doc, doc_key: u64| {
@@ -1166,6 +1446,7 @@ mod tests {
             code_line_numbers: true,
             max_content_width: 0.0,
             allow_local_open: true,
+            pending_images: None,
         };
 
         let run = |preview: &mut PreviewState, doc: &Doc, doc_key: u64, events: Vec<egui::Event>| {
@@ -1238,5 +1519,167 @@ mod tests {
             (code_after.x - code_scrolled.x).abs() < 1.0,
             "code horizontal scroll reset across reparse: before={code_scrolled:?}, after={code_after:?}"
         );
+    }
+
+    #[test]
+    fn height_cache_reuses_unchanged_blocks_across_reparse_and_invalidates_on_style_or_width_change() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+
+        let mut body = String::from("首段正文，这是一段足够长的文本用来在较窄宽度下发生换行，并在变宽后减少行数。\n\n");
+        for i in 0..40 {
+            body.push_str(&format!("第 {i} 段未修改正文，用于测试高度缓存复用。\n\n"));
+        }
+        body.push_str("- [ ] 末尾任务项\n");
+
+        let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
+        let opts = ParseOptions { sup_sub: false, front_matter: false };
+        let parsed1 = markdown::parse(&body, &th, &opts);
+        let edited = body.replacen("首段正文", "首段正文已改", 1);
+        let parsed2 = markdown::parse(&edited, &th, &opts);
+
+        let mut preview = PreviewState::default();
+        let preview_opts = PreviewOptions {
+            base_dir: None,
+            code_line_numbers: true,
+            max_content_width: 0.0,
+            allow_local_open: true,
+            pending_images: None,
+        };
+        let run = |preview: &mut PreviewState, doc: &Doc, doc_key: u64, theme: &Theme, width: f32| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0))),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = preview.ui(ui, 11, doc, theme, doc_key, preview_opts);
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        run(&mut preview, &parsed1, 1, &th, 320.0);
+        let cached_count_1 = preview.heights.iter().filter(|h| h.is_some()).count();
+        assert_eq!(cached_count_1, parsed1.blocks.len());
+        let tail_height_before = preview.heights.last().copied().flatten().unwrap();
+
+        // 注入哨兵高度以验证文档重解析时保留缓存，而宽度/样式变化时整体清空
+        let sentinel_key = 0xDEAD_BEEF_CAFE_BABEu64;
+        preview.height_by_hash.insert(sentinel_key, 123.0);
+
+        // 文档第一段编辑导致重新解析，尾部未改块与任务项（尽管源码偏移变化）高度应直接命中缓存
+        run(&mut preview, &parsed2, 2, &th, 320.0);
+        let tail_height_after = preview.heights.last().copied().flatten().unwrap();
+        assert_eq!(tail_height_before, tail_height_after);
+        assert!(preview.height_by_hash.contains_key(&sentinel_key));
+        assert!(
+            preview.heights.iter().all(Option::is_some),
+            "expected all unchanged blocks to retain cached heights across doc_key bump"
+        );
+
+        // 宽度变化时应整体失效，哨兵与旧高度全部清除并按新宽度重测
+        let first_h_narrow = preview.heights[0].unwrap();
+        run(&mut preview, &parsed2, 2, &th, 700.0);
+        assert!(!preview.height_by_hash.contains_key(&sentinel_key));
+        assert!(preview.heights[0].unwrap() < first_h_narrow);
+
+        // 字号变化时也应整体失效
+        preview.height_by_hash.insert(sentinel_key, 123.0);
+        let th_big = Theme::from_theme(ThemeId::ZenHorizon, 22.0, 1.6, 0.75);
+        let parsed_big = markdown::parse(&edited, &th_big, &opts);
+        run(&mut preview, &parsed_big, 3, &th_big, 700.0);
+        assert!(!preview.height_by_hash.contains_key(&sentinel_key));
+        assert!(preview.heights.last().copied().flatten().unwrap() > tail_height_after);
+    }
+
+    #[test]
+    fn pending_image_renders_placeholder_without_caching_missing_file_error() {
+        let root = std::env::temp_dir().join(format!("thundermd_prev_pending_img_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let img_path = assets.join("shot.png");
+
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+        egui_extras::install_image_loaders(&ctx);
+
+        let md = "![截图](assets/shot.png)\n";
+        let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
+        let opts = ParseOptions { sup_sub: false, front_matter: false };
+        let parsed = markdown::parse(md, &th, &opts);
+        let mut preview = PreviewState::default();
+
+        let run_with_pending = |preview: &mut PreviewState, pending: &[PathBuf]| -> Vec<String> {
+            let mut texts = Vec::new();
+            let po = PreviewOptions {
+                base_dir: Some(&root),
+                code_line_numbers: true,
+                max_content_width: 0.0,
+                allow_local_open: true,
+                pending_images: Some(pending),
+            };
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(480.0, 300.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = preview.ui(ui, 77, &parsed, &th, 1, po);
+                });
+            });
+            out.textures_delta.clear();
+            let mut rects = Vec::new();
+            let mut ts = Vec::new();
+            for cs in &out.shapes {
+                collect_clipped_rects_and_texts(&cs.shape, cs.clip_rect, &mut rects, &mut ts);
+            }
+            for t in ts {
+                texts.push(t.galley.text().to_string());
+            }
+            texts
+        };
+
+        // 1. 文件尚未写盘、在 pending_images 列表内时，应渲染占位提示而不触发 FileLoader 缓存错误
+        let pending_texts = run_with_pending(&mut preview, std::slice::from_ref(&img_path));
+        assert!(
+            pending_texts.iter().any(|t| t.contains("正在保存图片")),
+            "expected pending placeholder, got {pending_texts:?}"
+        );
+
+        // 2. 写盘完成并移除 pending 后，首次加载不会命中永久失败缓存
+        let img = image::RgbaImage::from_raw(
+            2,
+            2,
+            vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255],
+        )
+        .unwrap();
+        img.save(&img_path).unwrap();
+        ctx.forget_image(&file_uri(&img_path));
+        preview.invalidate_heights();
+
+        let uri = file_uri(&img_path);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut ready = false;
+        while Instant::now() < deadline {
+            let texts = run_with_pending(&mut preview, &[]);
+            assert!(!texts.iter().any(|t| t.contains("正在保存图片")));
+            match ctx.try_load_image(&uri, egui::SizeHint::default()) {
+                Ok(egui::load::ImagePoll::Ready { .. }) => {
+                    ready = true;
+                    break;
+                }
+                Ok(egui::load::ImagePoll::Pending { .. }) => {}
+                Err(e) => panic!("expected image to load after save, got error: {e}"),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ready, "image texture did not become Ready within 5s");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
