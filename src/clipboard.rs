@@ -270,7 +270,7 @@ mod tests {
         std::fs::write(&txt_path, b"hello").unwrap();
 
         // 1. 仅有非媒体文件时返回 None
-        assert_eq!(stage_clipboard_files(&[txt_path.clone()], Some(&doc_dir), &temp_dir), None);
+        assert_eq!(stage_clipboard_files(std::slice::from_ref(&txt_path), Some(&doc_dir), &temp_dir), None);
 
         // 2. 已保存文档：复制原 GIF 与 PNG 到 assets/，忽略文本文件，保留原始字节
         let md_saved = stage_clipboard_files(

@@ -182,11 +182,12 @@ fn decode_utf16_strict(bytes: &[u8], little_endian: bool) -> Result<String, Deco
     if !bytes.len().is_multiple_of(2) {
         return Err(DecodeError::UnrecognizedEncoding);
     }
-    let units = bytes.chunks_exact(2).map(|c| {
+    let (chunks, _) = bytes.as_chunks::<2>();
+    let units = chunks.iter().map(|&c| {
         if little_endian {
-            u16::from_le_bytes([c[0], c[1]])
+            u16::from_le_bytes(c)
         } else {
-            u16::from_be_bytes([c[0], c[1]])
+            u16::from_be_bytes(c)
         }
     });
     char::decode_utf16(units)
@@ -404,7 +405,7 @@ mod tests {
     fn gbk_with_emoji_returns_unmappable_error() {
         let (gbk_bytes, _, _) = encoding_rs::GBK.encode("中文内容\n");
         let mut dec = decode_text_bytes(&gbk_bytes).unwrap();
-        dec.text.push_str("😀");
+        dec.text.push('😀');
         let err = encode_text_bytes(&dec.text, dec.encoding, dec.has_bom, dec.line_ending).unwrap_err();
         assert_eq!(err, EncodeError::Unmappable { encoding: TextEncoding::Gbk });
     }

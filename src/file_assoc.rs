@@ -346,12 +346,11 @@ pub fn refresh_exe_path_if_registered() {
     let expected_cmd = format_open_command(&exe);
     let existing_prog_cmd = reg_query_sz(&format!(r"{PROG_ID_KEY}\shell\open\command"), None);
     let existing_app_cmd = reg_query_sz(&format!(r"{APP_EXE_KEY}\shell\open\command"), None);
-    if needs_command_refresh(existing_prog_cmd.as_deref(), &expected_cmd)
-        || needs_command_refresh(existing_app_cmd.as_deref(), &expected_cmd)
+    if (needs_command_refresh(existing_prog_cmd.as_deref(), &expected_cmd)
+        || needs_command_refresh(existing_app_cmd.as_deref(), &expected_cmd))
+        && write_prog_id_and_app_paths(&exe).is_ok()
     {
-        if write_prog_id_and_app_paths(&exe).is_ok() {
-            notify_assoc_changed();
-        }
+        notify_assoc_changed();
     }
 }
 
