@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // release 版不弹出控制台窗口
 
 mod app;
+mod backup;
 mod clipboard;
 mod commands;
 mod convert;

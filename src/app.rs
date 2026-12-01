@@ -1,5 +1,6 @@
 //! ThunderMD 顶层应用状态、布局与统一命令分发。
 
+use crate::backup::{self, BackupHub, DiskComparison, RecoveryItem, SnapshotJob, SnapshotMeta};
 use crate::commands::Command;
 use crate::dialog;
 use crate::disk_watch::{
@@ -128,6 +129,10 @@ pub struct MdApp {
     pending_overwrite_save: Option<PendingOverwriteSave>,
     disk_watch: DiskWatchHub,
     last_disk_poll: Instant,
+    backup: BackupHub,
+    backup_timer_start: Option<Instant>,
+    recovery_items: Vec<RecoveryItem>,
+    recovery_dialog_open: bool,
     editor_rect: Rect,
     preview_rect: Rect,
     font_catalog: Option<FontCatalog>,
@@ -241,6 +246,11 @@ impl MdApp {
             || !settings.code_font_family.is_empty();
         let font_scan_rx = needs_custom_fonts.then(|| fonts::start_scan(cc.egui_ctx.clone()));
         let stats_popup_open = winutil::app_env_os("STATS_POPUP").is_some();
+        let backup = if is_test || bench_typing {
+            BackupHub::disabled()
+        } else {
+            BackupHub::new(backup::default_backup_dir())
+        };
 
         let mut app = Self {
             docs: Vec::new(),
@@ -257,6 +267,10 @@ impl MdApp {
             pending_overwrite_save: None,
             disk_watch: DiskWatchHub::new(cc.egui_ctx.clone()),
             last_disk_poll: Instant::now(),
+            backup,
+            backup_timer_start: None,
+            recovery_items: Vec::new(),
+            recovery_dialog_open: false,
             editor_rect: Rect::NOTHING,
             preview_rect: Rect::NOTHING,
             font_catalog: None,
@@ -362,6 +376,14 @@ impl MdApp {
         }
         if let Some(entry) = winutil::app_env("MANUAL_ENTRY") {
             app.manual.scroll_to_entry_id(&entry);
+        }
+        if !is_test
+            && !bench_typing
+            && let Some(backup_dir) = app.backup.backup_dir().map(Path::to_path_buf)
+        {
+            app.recovery_items =
+                backup::scan_crash_snapshots(&backup_dir, app.backup.pid(), app.backup.session_id());
+            app.recovery_dialog_open = !app.recovery_items.is_empty();
         }
         app
     }
@@ -729,12 +751,15 @@ impl MdApp {
                 }
                 self.settings.record_recent_file(&path);
                 let new_state = disk_watch::disk_state_after_write(&path, &bytes);
+                let saved_uid = self.docs[idx].uid;
                 self.docs[idx].path = Some(path);
                 self.docs[idx].title_hint = None;
-                self.docs[idx].dirty = false;
+                self.docs[idx].mark_saved();
+                self.docs[idx].last_backed_up_version = None;
                 self.docs[idx].disk_state = Some(new_state);
                 self.docs[idx].external_status = ExternalFileStatus::Synced;
                 self.docs[idx].deleted_banner_dismissed = false;
+                self.backup.enqueue_delete(saved_uid);
                 true
             }
             Err(e) => {
@@ -806,7 +831,8 @@ impl MdApp {
         doc.encoding = decoded.encoding;
         doc.has_bom = decoded.has_bom;
         doc.line_ending = decoded.line_ending;
-        doc.dirty = false;
+        doc.mark_saved();
+        doc.last_backed_up_version = None;
         doc.disk_state = Some(disk_state);
         doc.external_status = ExternalFileStatus::Synced;
         doc.deleted_banner_dismissed = false;
@@ -815,6 +841,8 @@ impl MdApp {
         doc.pending_selection = Some(clamped_cursor..clamped_cursor);
         doc.scroll_to_selection = false;
         doc.editor_top_byte = clamped_top;
+        let reloaded_uid = doc.uid;
+        self.backup.enqueue_delete(reloaded_uid);
 
         if show_toast {
             let msg = if idx == self.active {
@@ -938,6 +966,128 @@ impl MdApp {
         }
     }
 
+    fn poll_auto_backup(&mut self, ctx: &egui::Context) {
+        for doc in &mut self.docs {
+            if !doc.dirty && doc.last_backed_up_version.is_some() {
+                doc.last_backed_up_version = None;
+                self.backup.enqueue_delete(doc.uid);
+            }
+        }
+
+        let interval_secs = self.settings.auto_backup_interval_secs;
+        if interval_secs == 0 {
+            self.backup_timer_start = None;
+            return;
+        }
+
+        let has_pending = self
+            .docs
+            .iter()
+            .any(|d| !d.is_special() && d.dirty && d.last_backed_up_version != Some(d.version));
+        if !has_pending {
+            self.backup_timer_start = None;
+            return;
+        }
+
+        let interval = Duration::from_secs(u64::from(interval_secs));
+        let start = *self.backup_timer_start.get_or_insert_with(Instant::now);
+        let elapsed = start.elapsed();
+        if elapsed < interval {
+            ctx.request_repaint_after(interval - elapsed);
+            return;
+        }
+
+        self.backup_timer_start = None;
+        let now_unix = Settings::now_unix_secs();
+        let pid = self.backup.pid();
+        let session_id = self.backup.session_id();
+        for doc in &mut self.docs {
+            if !doc.is_special() && doc.dirty && doc.last_backed_up_version != Some(doc.version) {
+                let meta = SnapshotMeta {
+                    uid: doc.uid,
+                    session_id,
+                    path: doc.path.clone(),
+                    title: doc.display_name(),
+                    encoding: doc.encoding,
+                    has_bom: doc.has_bom,
+                    line_ending: doc.line_ending,
+                    timestamp_unix: now_unix,
+                    pid,
+                };
+                self.backup.enqueue_write(SnapshotJob { meta, text: doc.text.clone() });
+                doc.last_backed_up_version = Some(doc.version);
+            }
+        }
+    }
+
+    fn restore_recovery_item(&mut self, item: RecoveryItem) {
+        backup::delete_snapshot_files(&item.content_path, &item.meta_path);
+
+        let existing_path = item.meta.path.as_ref().filter(|p| p.is_file()).cloned();
+        let (target_path, disk_state) = if let Some(ref p) = existing_path {
+            let clean = winutil::clean_path(p);
+            let ds = match std::fs::metadata(&clean).and_then(|m| std::fs::read(&clean).map(|b| (m.modified().ok(), b))) {
+                Ok((mtime, bytes)) => Some(disk_watch::disk_state_from_parts(mtime, &bytes)),
+                Err(_) => None,
+            };
+            (Some(clean), ds)
+        } else {
+            (None, None)
+        };
+
+        let title_hint = if target_path.is_some() {
+            None
+        } else if item.meta.path.is_some() {
+            // 原路径在磁盘上已不存在时，作为未命名文档打开
+            None
+        } else {
+            Some(item.meta.title.clone()).filter(|t| !t.trim().is_empty() && t != "未命名")
+        };
+
+        let mut doc = Document::from_recovered(
+            target_path.clone(),
+            title_hint,
+            item.text,
+            item.meta.encoding,
+            item.meta.has_bom,
+            item.meta.line_ending,
+            disk_state,
+        );
+
+        let backup_job = (self.settings.auto_backup_interval_secs > 0).then(|| {
+            let meta = SnapshotMeta {
+                uid: doc.uid,
+                session_id: self.backup.session_id(),
+                path: doc.path.clone(),
+                title: doc.display_name(),
+                encoding: doc.encoding,
+                has_bom: doc.has_bom,
+                line_ending: doc.line_ending,
+                timestamp_unix: Settings::now_unix_secs(),
+                pid: self.backup.pid(),
+            };
+            doc.last_backed_up_version = Some(doc.version);
+            SnapshotJob { meta, text: doc.text.clone() }
+        });
+
+        if let Some(ref p) = target_path
+            && let Some(existing_idx) = self.find_open_tab(p)
+            && !self.docs[existing_idx].dirty
+        {
+            self.docs[existing_idx] = doc;
+            self.active = existing_idx;
+        } else if !self.docs.is_empty() && self.docs[self.active].can_reuse_as_blank() {
+            self.docs[self.active] = doc;
+        } else {
+            self.docs.push(doc);
+            self.active = self.docs.len() - 1;
+        }
+
+        if let Some(job) = backup_job {
+            self.backup.enqueue_write(job);
+        }
+    }
+
     fn request_close_tab(&mut self, idx: usize) {
         if idx >= self.docs.len() {
             return;
@@ -976,6 +1126,7 @@ impl MdApp {
             return;
         }
         let removed = self.docs.remove(idx);
+        self.backup.enqueue_delete(removed.uid);
         if let Some(p) = removed.path {
             self.closed_stack.push(p);
         }
@@ -1014,11 +1165,17 @@ impl MdApp {
                         d.external_status = ExternalFileStatus::Synced;
                         d.deleted_banner_dismissed = false;
                     }
+                    if d.dirty {
+                        d.bump_version();
+                    }
                 } else if let Ok(rel) = p.strip_prefix(&old_clean) {
                     d.path = Some(new_clean.join(rel));
                     if matches!(d.external_status, ExternalFileStatus::Deleted) {
                         d.external_status = ExternalFileStatus::Synced;
                         d.deleted_banner_dismissed = false;
+                    }
+                    if d.dirty {
+                        d.bump_version();
                     }
                 }
             }
@@ -1040,13 +1197,16 @@ impl MdApp {
                     d.disk_state = None;
                     d.external_status = ExternalFileStatus::Synced;
                     d.deleted_banner_dismissed = false;
+                    d.mark_dirty_unmatched();
+                    d.bump_version();
                 } else {
                     to_close.push(i);
                 }
             }
         }
         for idx in to_close.into_iter().rev() {
-            self.docs.remove(idx);
+            let removed = self.docs.remove(idx);
+            self.backup.enqueue_delete(removed.uid);
             if self.docs.is_empty() {
                 self.docs.push(Document::new_welcome());
                 self.active = 0;
@@ -1440,12 +1600,21 @@ impl MdApp {
         if self.shortcuts_ui.capture_input(ctx, &mut self.keymap) {
             return;
         }
-        let blocking_overlay = self.confirm.is_some()
+        let other_blocking_overlay = self.confirm.is_some()
             || self.error.is_some()
             || self.export_dialog_open
             || !self.pending_decode_fallback.is_empty()
             || self.pending_utf8_save.is_some()
             || self.pending_overwrite_save.is_some();
+        if self.recovery_dialog_open
+            && !other_blocking_overlay
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.recovery_dialog_open = false;
+            return;
+        }
+        let blocking_overlay = other_blocking_overlay || self.recovery_dialog_open;
         let mut has_conflict = self.shortcuts_ui.has_conflict();
         if dialog::handle_dialogs_escape(
             ctx,
@@ -1460,6 +1629,9 @@ impl MdApp {
             if !self.shortcuts_ui.open {
                 self.shortcuts_ui.clear_transient_state();
             }
+            return;
+        }
+        if self.recovery_dialog_open {
             return;
         }
         let cmds = ctx.input_mut(|i| self.keymap.match_and_consume(&mut i.events));
@@ -2375,6 +2547,7 @@ impl MdApp {
             || !self.pending_decode_fallback.is_empty()
             || self.pending_utf8_save.is_some()
             || self.pending_overwrite_save.is_some()
+            || self.recovery_dialog_open
             || self.stats_popup_open;
         let cfg = ManualViewCfg {
             editor_font_size: self.settings.editor_font_size,
@@ -2434,7 +2607,7 @@ impl MdApp {
                     }\n\
                     ```\n";
                 let mut doc = Document::from_imported("欢迎体验 ThunderMD".into(), sample.into(), None);
-                doc.dirty = false;
+                doc.mark_saved();
                 self.settings.mode = ViewMode::Split;
                 self.push_or_activate_doc(doc);
                 let ed_id = editor::editor_id(self.doc().uid);
@@ -2839,7 +3012,7 @@ impl MdApp {
                                 let doc = self.doc_mut();
                                 doc.disk_state = Some(disk);
                                 doc.external_status = ExternalFileStatus::Synced;
-                                doc.dirty = true;
+                                doc.mark_dirty_unmatched();
                             }
                             if ui.button("另存为…").clicked() {
                                 self.save_doc_as(self.active);
@@ -3250,6 +3423,39 @@ impl MdApp {
                                 {
                                     single_instance_changed = true;
                                 }
+
+                                dialog::card_divider(ui);
+
+                                let mut interval_f = (self.settings.auto_backup_interval_secs as f32).clamp(0.0, 300.0);
+                                let interval_txt = if self.settings.auto_backup_interval_secs == 0 {
+                                    "关闭".to_string()
+                                } else {
+                                    format!("{} 秒", self.settings.auto_backup_interval_secs)
+                                };
+                                dialog::setting_row(ui, "自动备份间隔（秒）", |ui| {
+                                    let (changed, _) = dialog::value_slider(
+                                        ui,
+                                        "slider_auto_backup_interval",
+                                        &mut interval_f,
+                                        0.0..=300.0,
+                                        5.0,
+                                        &interval_txt,
+                                        64.0,
+                                    );
+                                    if changed {
+                                        self.settings.auto_backup_interval_secs =
+                                            interval_f.round().clamp(0.0, 300.0) as u32;
+                                        self.backup_timer_start = None;
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        egui::RichText::new("默认 30 秒，设为 0 表示关闭；仅在有未保存改动时于后台生成崩溃恢复快照")
+                                            .size(11.5)
+                                            .color(spec.muted_fg),
+                                    );
+                                });
                             });
 
                             // 5. 字数统计
@@ -3448,6 +3654,157 @@ impl MdApp {
         self.export_dialog_open = open && !cancel && !do_export;
         if do_export {
             self.start_export_dialog(ctx, true);
+        }
+    }
+
+    fn recovery_dialog_window(&mut self, ctx: &egui::Context) {
+        let backdrop_active = self.recovery_dialog_open && !self.settings_open && !self.shortcuts_ui.open;
+        dialog::paint_single_dialog_backdrop(ctx, dialog::recovery_dialog_id(), backdrop_active);
+
+        if !self.recovery_dialog_open || self.recovery_items.is_empty() {
+            if self.recovery_items.is_empty() {
+                self.recovery_dialog_open = false;
+            }
+            dialog::reset_dialog_drag_offset(ctx, dialog::recovery_dialog_id());
+            return;
+        }
+
+        enum RecoveryAction {
+            RestoreOne(usize),
+            DiscardOne(usize),
+            RestoreAll,
+            DiscardAll,
+        }
+
+        let mut open = self.recovery_dialog_open;
+        let mut action: Option<RecoveryAction> = None;
+        let spec = theme::current(ctx);
+        let now_unix = Settings::now_unix_secs();
+        let subtitle = format!("检测到 {} 个未正常退出的文档快照，请选择恢复或丢弃", self.recovery_items.len());
+
+        dialog::dialog_shell(
+            ctx,
+            dialog::recovery_dialog_id(),
+            600.0,
+            520.0,
+            "recovery_dialog_scroll",
+            "恢复未保存的文档",
+            &subtitle,
+            &mut open,
+            |ui, section| match section {
+                dialog::DialogSection::SubHeader => {}
+                dialog::DialogSection::Body => {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(16, 12))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 10.0;
+                            for (idx, item) in self.recovery_items.iter().enumerate() {
+                                let status_col = match item.disk_comparison {
+                                    DiskComparison::DiffersFromDisk => spec.semantic.warn,
+                                    DiskComparison::FileMissing | DiskComparison::DiskUnreadable => spec.semantic.error,
+                                    DiskComparison::MatchesDisk => spec.semantic.success,
+                                    DiskComparison::Unnamed => spec.accent,
+                                };
+                                let path_text = item
+                                    .meta
+                                    .path
+                                    .as_ref()
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_else(|| "未命名文档（无原文件路径）".to_string());
+                                let time_text = format!(
+                                    "上次备份：{}",
+                                    backup::format_snapshot_time(item.meta.timestamp_unix, now_unix)
+                                );
+
+                                let card_resp = egui::Frame::new()
+                                    .fill(spec.dialog.card_bg)
+                                    .stroke(Stroke::new(1.0, spec.dialog.card_border))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(14, 10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.push_id(("recovery_item", item.meta.uid, idx), |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(&item.meta.title)
+                                                        .size(13.5)
+                                                        .strong()
+                                                        .color(spec.strong_fg),
+                                                );
+                                                dialog::pill(ui, item.disk_comparison.label(), status_col);
+                                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                                    if dialog::danger_button(ui, "丢弃", false).clicked() {
+                                                        action = Some(RecoveryAction::DiscardOne(idx));
+                                                    }
+                                                    if dialog::secondary_button(ui, "恢复").clicked() {
+                                                        action = Some(RecoveryAction::RestoreOne(idx));
+                                                    }
+                                                });
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.label(egui::RichText::new(path_text).size(12.0).color(spec.text_fg));
+                                            ui.add_space(2.0);
+                                            ui.label(egui::RichText::new(time_text).size(11.5).color(spec.muted_fg));
+                                        });
+                                    });
+                                if let Some(hi) = spec.dialog.glass_highlight {
+                                    let r = card_resp.response.rect;
+                                    ui.painter().hline(
+                                        (r.left() + 8.0)..=(r.right() - 8.0),
+                                        r.top() + 0.6,
+                                        Stroke::new(1.0, hi),
+                                    );
+                                }
+                            }
+                        });
+                }
+                dialog::DialogSection::Footer => {
+                    if dialog::danger_button(ui, "全部丢弃", false).clicked() {
+                        action = Some(RecoveryAction::DiscardAll);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if dialog::primary_button(ui, "全部恢复").clicked() {
+                            action = Some(RecoveryAction::RestoreAll);
+                        }
+                    });
+                }
+            },
+        );
+
+        self.recovery_dialog_open = open;
+        if let Some(act) = action {
+            match act {
+                RecoveryAction::RestoreOne(idx) => {
+                    if idx < self.recovery_items.len() {
+                        let item = self.recovery_items.remove(idx);
+                        self.restore_recovery_item(item);
+                    }
+                }
+                RecoveryAction::DiscardOne(idx) => {
+                    if idx < self.recovery_items.len() {
+                        let item = self.recovery_items.remove(idx);
+                        backup::delete_snapshot_files(&item.content_path, &item.meta_path);
+                    }
+                }
+                RecoveryAction::RestoreAll => {
+                    let items = std::mem::take(&mut self.recovery_items);
+                    for item in items {
+                        self.restore_recovery_item(item);
+                    }
+                }
+                RecoveryAction::DiscardAll => {
+                    let items = std::mem::take(&mut self.recovery_items);
+                    for item in items {
+                        backup::delete_snapshot_files(&item.content_path, &item.meta_path);
+                    }
+                }
+            }
+            if self.recovery_items.is_empty() {
+                self.recovery_dialog_open = false;
+            }
+        }
+        if !self.recovery_dialog_open {
+            dialog::reset_dialog_drag_offset(ctx, dialog::recovery_dialog_id());
         }
     }
 
@@ -3812,6 +4169,7 @@ impl eframe::App for MdApp {
         if self.shot.is_none() && self.bench.is_none() {
             self.check_open_docs_matching_paths(&changed_paths);
             self.poll_active_doc_timer(ctx);
+            self.poll_auto_backup(ctx);
         }
 
         if self.settings.sidebar_open {
@@ -4002,6 +4360,7 @@ impl eframe::App for MdApp {
         self.overwrite_save_dialog(ctx);
         self.error_dialog(ctx);
         self.export_dialog_window(ctx);
+        self.recovery_dialog_window(ctx);
         dialog::paint_backdrop_and_sync_layers(ctx, self.settings_open, self.shortcuts_ui.open);
         self.settings_window(ctx);
         self.shortcuts_ui.window_ui(ctx, &mut self.keymap, &mut self.error);
@@ -4027,6 +4386,12 @@ impl eframe::App for MdApp {
 
     fn persist_egui_memory(&self) -> bool {
         self.shot.is_none() && self.bench.is_none()
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.shot.is_none() && self.bench.is_none() && !std::thread::panicking() {
+            self.backup.shutdown_clean();
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

@@ -40,6 +40,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_auto_backup_interval_secs() -> u32 {
+    30
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -115,6 +119,9 @@ pub struct Settings {
     /// 外部程序修改当前文件且文档无未保存修改时自动重新加载（默认开启）
     #[serde(default = "default_true")]
     pub auto_reload_external: bool,
+    /// 自动备份间隔（秒），默认 30，设为 0 表示关闭
+    #[serde(default = "default_auto_backup_interval_secs")]
+    pub auto_backup_interval_secs: u32,
 }
 
 impl Default for Settings {
@@ -158,6 +165,7 @@ impl Default for Settings {
             export_embed_images: false,
             export_sanitize_raw_html: false,
             auto_reload_external: true,
+            auto_backup_interval_secs: 30,
         }
     }
 }
@@ -435,5 +443,20 @@ mod tests {
         let json = serde_json::to_string(&custom).unwrap();
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert!(!loaded.auto_reload_external);
+    }
+
+    #[test]
+    fn auto_backup_interval_defaults_to_30_and_roundtrips() {
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty.auto_backup_interval_secs, 30);
+        assert_eq!(Settings::default().auto_backup_interval_secs, 30);
+
+        let off: Settings = serde_json::from_str(r#"{ "auto_backup_interval_secs": 0 }"#).unwrap();
+        assert_eq!(off.auto_backup_interval_secs, 0);
+
+        let custom = Settings { auto_backup_interval_secs: 120, ..Default::default() };
+        let json = serde_json::to_string(&custom).unwrap();
+        let loaded: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.auto_backup_interval_secs, 120);
     }
 }

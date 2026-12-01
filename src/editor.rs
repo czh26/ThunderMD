@@ -73,7 +73,7 @@ pub fn apply_edit(
     state.cursor.set_char_range(Some(after));
     state.store(ctx, id);
 
-    doc.dirty = true;
+    doc.refresh_dirty();
     doc.bump_version();
     doc.find.invalidate();
 }
@@ -667,11 +667,10 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Option
 
     doc.editor_top_byte = top_byte;
     if changed {
-        let was_clean = !doc.dirty;
-        doc.dirty = true;
+        let dirty_changed = doc.refresh_dirty();
         doc.bump_version();
         doc.find.invalidate();
-        if was_clean || doc.find.open {
+        if dirty_changed || doc.find.open {
             ctx.request_repaint();
         }
     }

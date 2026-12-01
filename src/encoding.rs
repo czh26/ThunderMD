@@ -1,8 +1,9 @@
 //! 文本编码识别、BOM 处理、换行符探测与编解码模块。
 
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum TextEncoding {
     #[default]
     Utf8,
@@ -34,7 +35,7 @@ impl TextEncoding {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum LineEnding {
     #[default]
     Lf,

@@ -20,6 +20,29 @@ use std::time::{Duration, Instant};
 
 static NEXT_UID: AtomicU64 = AtomicU64::new(1);
 
+/// 已保存文档文本的轻量指纹：先比对字节长度，仅在长度相等时再计算内容哈希。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContentFingerprint {
+    pub len: usize,
+    pub hash: u64,
+}
+
+impl ContentFingerprint {
+    pub fn of(text: &str) -> Self {
+        Self {
+            len: text.len(),
+            hash: hash_text(text),
+        }
+    }
+}
+
+/// 计算文档文本的 64 位内容哈希。
+pub fn hash_text(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.as_bytes().hash(&mut h);
+    h.finish()
+}
+
 pub struct ParseCache {
     key: u64,
     cached: Option<(Arc<Doc>, Theme)>,
@@ -112,6 +135,11 @@ pub struct Document {
     pub encoding: TextEncoding,
     pub has_bom: bool,
     pub line_ending: LineEnding,
+    saved_fingerprint: Option<ContentFingerprint>,
+    saved_encoding: TextEncoding,
+    saved_has_bom: bool,
+    saved_line_ending: LineEnding,
+    pub last_backed_up_version: Option<u64>,
     pub disk_state: Option<DiskState>,
     pub external_status: ExternalFileStatus,
     pub deleted_banner_dismissed: bool,
@@ -146,6 +174,11 @@ impl Document {
             encoding: TextEncoding::Utf8,
             has_bom: false,
             line_ending: LineEnding::Lf,
+            saved_fingerprint: Some(ContentFingerprint::of("")),
+            saved_encoding: TextEncoding::Utf8,
+            saved_has_bom: false,
+            saved_line_ending: LineEnding::Lf,
+            last_backed_up_version: None,
             disk_state: None,
             external_status: ExternalFileStatus::Synced,
             deleted_banner_dismissed: false,
@@ -187,6 +220,7 @@ impl Document {
         let mut doc = Self::new_empty();
         doc.text = text;
         doc.path = Some(path);
+        doc.mark_saved();
         doc
     }
 
@@ -197,6 +231,7 @@ impl Document {
         doc.encoding = decoded.encoding;
         doc.has_bom = decoded.has_bom;
         doc.line_ending = decoded.line_ending;
+        doc.mark_saved();
         doc
     }
 
@@ -215,8 +250,70 @@ impl Document {
         doc.text = encoding::normalize_line_endings(text);
         doc.base_dir_hint = base_dir;
         doc.title_hint = (!title.trim().is_empty()).then_some(title);
-        doc.dirty = true;
+        doc.mark_dirty_unmatched();
         doc
+    }
+
+    /// 从崩溃快照恢复文档：默认处于未保存状态（`dirty = true`），等待用户决定是否保存。
+    pub fn from_recovered(
+        path: Option<PathBuf>,
+        title_hint: Option<String>,
+        text: String,
+        encoding: TextEncoding,
+        has_bom: bool,
+        line_ending: LineEnding,
+        disk_state: Option<DiskState>,
+    ) -> Self {
+        let mut doc = Self::new_empty();
+        doc.text = encoding::normalize_line_endings(text);
+        doc.path = path;
+        doc.title_hint = title_hint.filter(|t| !t.trim().is_empty());
+        doc.encoding = encoding;
+        doc.has_bom = has_bom;
+        doc.line_ending = line_ending;
+        doc.disk_state = disk_state;
+        doc.last_backed_up_version = None;
+        doc.mark_dirty_unmatched();
+        doc
+    }
+
+    /// 打开或保存成功后更新基线指纹与格式状态，并清除未保存标记。
+    pub fn mark_saved(&mut self) {
+        self.saved_fingerprint = Some(ContentFingerprint::of(&self.text));
+        self.saved_encoding = self.encoding;
+        self.saved_has_bom = self.has_bom;
+        self.saved_line_ending = self.line_ending;
+        self.dirty = false;
+    }
+
+    /// 标记为与任何磁盘保存基线均不匹配（例如导入、崩溃恢复、放弃外部改动或原文件被删除）。
+    pub fn mark_dirty_unmatched(&mut self) {
+        self.saved_fingerprint = None;
+        self.dirty = true;
+    }
+
+    /// 根据已保存指纹重新计算 `dirty` 状态，返回 `dirty` 是否发生变化。
+    ///
+    /// 大文档性能保证：先比对长度（O(1)），仅当长度与基线完全一致时才计算哈希。
+    pub fn refresh_dirty(&mut self) -> bool {
+        let next_dirty = if self.is_special() {
+            false
+        } else if let Some(saved) = self.saved_fingerprint {
+            if self.encoding != self.saved_encoding
+                || self.has_bom != self.saved_has_bom
+                || self.line_ending != self.saved_line_ending
+                || self.text.len() != saved.len
+            {
+                true
+            } else {
+                hash_text(&self.text) != saved.hash
+            }
+        } else {
+            true
+        };
+        let changed = self.dirty != next_dirty;
+        self.dirty = next_dirty;
+        changed
     }
 
     #[allow(dead_code)]
@@ -240,7 +337,8 @@ impl Document {
         if self.encoding != encoding || self.has_bom != has_bom {
             self.encoding = encoding;
             self.has_bom = has_bom;
-            self.dirty = true;
+            self.refresh_dirty();
+            self.bump_version();
         }
     }
 
@@ -248,7 +346,8 @@ impl Document {
     pub fn set_line_ending(&mut self, line_ending: LineEnding) {
         if self.line_ending != line_ending {
             self.line_ending = line_ending;
-            self.dirty = true;
+            self.refresh_dirty();
+            self.bump_version();
         }
     }
 
@@ -286,8 +385,101 @@ impl Document {
                 _ => return,
             };
             self.text.replace_range(offset + 1..offset + 2, new);
-            self.dirty = true;
+            self.refresh_dirty();
             self.bump_version();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dirty_clears_when_reverted_to_saved_content() {
+        let mut doc = Document::from_file(PathBuf::from("note.md"), "hello world".into());
+        assert!(!doc.dirty);
+
+        doc.text.push('!');
+        assert!(doc.refresh_dirty());
+        assert!(doc.dirty);
+
+        doc.text.pop();
+        assert!(doc.refresh_dirty());
+        assert!(!doc.dirty);
+        assert!(!doc.refresh_dirty());
+    }
+
+    #[test]
+    fn dirty_handles_empty_new_doc_and_same_length_different_content() {
+        let mut empty = Document::new_empty();
+        assert!(!empty.dirty);
+        empty.text.push_str("abc");
+        assert!(empty.refresh_dirty());
+        assert!(empty.dirty);
+        empty.text.clear();
+        assert!(empty.refresh_dirty());
+        assert!(!empty.dirty);
+
+        let mut doc = Document::from_file(PathBuf::from("same_len.md"), "abcd".into());
+        assert!(!doc.dirty);
+
+        // 长度相同但内容不同时必须判定为 dirty
+        doc.text = "abce".into();
+        assert!(doc.refresh_dirty());
+        assert!(doc.dirty);
+
+        // 改回原内容后 dirty 清除
+        doc.text = "abcd".into();
+        assert!(doc.refresh_dirty());
+        assert!(!doc.dirty);
+    }
+
+    #[test]
+    fn dirty_tracks_encoding_line_ending_task_toggle_and_unmatched_docs() {
+        let mut doc = Document::from_file(PathBuf::from("task.md"), "- [ ] todo".into());
+        assert!(!doc.dirty);
+
+        doc.toggle_task(2);
+        assert!(doc.dirty);
+        assert_eq!(doc.text, "- [x] todo");
+
+        doc.toggle_task(2);
+        assert!(!doc.dirty);
+        assert_eq!(doc.text, "- [ ] todo");
+
+        doc.set_line_ending(LineEnding::CrLf);
+        assert!(doc.dirty);
+        doc.set_line_ending(LineEnding::Lf);
+        assert!(!doc.dirty);
+
+        doc.set_encoding(TextEncoding::Utf8, true);
+        assert!(doc.dirty);
+        doc.set_encoding(TextEncoding::Utf8, false);
+        assert!(!doc.dirty);
+
+        let mut imported = Document::from_imported("导入".into(), "body".into(), None);
+        assert!(imported.dirty);
+        imported.text = "body".into();
+        imported.refresh_dirty();
+        assert!(imported.dirty);
+
+        let mut recovered = Document::from_recovered(
+            Some(PathBuf::from("r.md")),
+            None,
+            "recovered".into(),
+            TextEncoding::Utf8,
+            false,
+            LineEnding::Lf,
+            None,
+        );
+        assert!(recovered.dirty);
+        recovered.refresh_dirty();
+        assert!(recovered.dirty);
+
+        doc.mark_dirty_unmatched();
+        assert!(doc.dirty);
+        doc.refresh_dirty();
+        assert!(doc.dirty);
     }
 }

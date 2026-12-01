@@ -29,6 +29,10 @@ pub fn shortcuts_dialog_id() -> Id {
     Id::unique("thundermd_shortcuts_dialog")
 }
 
+pub fn recovery_dialog_id() -> Id {
+    Id::unique("thundermd_recovery_dialog")
+}
+
 fn backdrop_area_id() -> Id {
     Id::unique("thundermd_dialog_backdrop")
 }
@@ -115,6 +119,50 @@ pub fn paint_backdrop_and_sync_layers(ctx: &egui::Context, settings_open: bool, 
             areas.move_to_top(scrim_layer);
             areas.move_to_top(top_layer);
             areas.set_sublayer(scrim_layer, top_layer);
+        });
+    }
+}
+
+/// 为单个主题弹窗（如恢复崩溃文档弹窗）绘制遮罩，并将其置于目标弹窗正下方。
+pub fn paint_single_dialog_backdrop(ctx: &egui::Context, dialog_id: Id, open: bool) {
+    let scrim_id = Id::unique(("thundermd_single_dialog_backdrop", dialog_id));
+    let scrim_t = ctx.animate_bool_with_time(scrim_id.with("fade"), open, 0.12);
+    if !open && scrim_t <= 0.005 {
+        return;
+    }
+
+    let spec = theme::current(ctx);
+    let scrim_color = spec.dialog.scrim.gamma_multiply(scrim_t);
+    let screen = ctx.content_rect();
+    let scrim_layer = LayerId::new(Order::Middle, scrim_id);
+    let dialog_layer = LayerId::new(Order::Middle, dialog_id);
+
+    let top_clear = if screen.height() > TOP_BAR_H + 80.0 {
+        TOP_BAR_H
+    } else {
+        0.0
+    };
+    let scrim_rect = Rect::from_min_max(pos2(screen.left(), screen.top() + top_clear), screen.max);
+
+    egui::Area::new(scrim_id)
+        .order(Order::Middle)
+        .fixed_pos(scrim_rect.min)
+        .default_size(scrim_rect.size())
+        .movable(false)
+        .interactable(open)
+        .fade_in(false)
+        .constrain(false)
+        .show(ctx, |ui| {
+            let (rect, _resp) = ui.allocate_exact_size(scrim_rect.size(), Sense::click_and_drag());
+            ui.painter().rect_filled(rect, 0.0, scrim_color);
+        });
+
+    if open && AreaState::load(ctx, dialog_id).is_some_and(|s| s.size.is_some()) {
+        ctx.memory_mut(|mem| {
+            let areas = mem.areas_mut();
+            areas.move_to_top(scrim_layer);
+            areas.move_to_top(dialog_layer);
+            areas.set_sublayer(scrim_layer, dialog_layer);
         });
     }
 }
