@@ -20,8 +20,20 @@ pub struct LoadedFileResult {
     pub result: Result<(DecodedText, DiskState), FileLoadError>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExportKind {
+    Html,
+    Pdf,
+}
+
 pub enum JobResult {
     ExportDone {
+        path: PathBuf,
+        failed_images: Vec<String>,
+        removed_tags: Vec<String>,
+        removed_attrs: Vec<String>,
+    },
+    PdfExportDone {
         path: PathBuf,
         failed_images: Vec<String>,
         removed_tags: Vec<String>,
@@ -37,10 +49,12 @@ pub enum JobResult {
     },
     FileLoaded(LoadedFileResult),
     Failed(String),
+    PdfFailed(String),
 }
 
 #[derive(Clone)]
 pub struct LastExport {
+    pub kind: ExportKind,
     pub path: PathBuf,
     pub warning: Option<String>,
 }
@@ -58,6 +72,7 @@ pub struct JobHub {
     rx: mpsc::Receiver<JobResult>,
     pub running: usize,
     running_html: usize,
+    running_pdf: usize,
     loading_files: Vec<PathBuf>,
     pub last_exported: Option<LastExport>,
 }
@@ -70,6 +85,7 @@ impl Default for JobHub {
             rx,
             running: 0,
             running_html: 0,
+            running_pdf: 0,
             loading_files: Vec::new(),
             last_exported: None,
         }
@@ -90,6 +106,18 @@ impl JobHub {
     pub fn spawn(&mut self, ctx: egui::Context, work: impl FnOnce() -> JobResult + Send + 'static) {
         self.running_html += 1;
         self.spawn_inner(ctx, work, |msg| JobResult::Failed(format!("后台任务异常：{msg}")));
+    }
+
+    pub fn spawn_pdf(&mut self, ctx: egui::Context, work: impl FnOnce() -> JobResult + Send + 'static) {
+        self.running_pdf += 1;
+        self.spawn_inner(
+            ctx,
+            move || match work() {
+                JobResult::Failed(e) => JobResult::PdfFailed(e),
+                other => other,
+            },
+            |msg| JobResult::PdfFailed(format!("后台导出 PDF 异常：{msg}")),
+        );
     }
 
     pub fn spawn_image_save(
@@ -181,6 +209,20 @@ impl JobHub {
                 } => {
                     self.running_html = self.running_html.saturating_sub(1);
                     self.last_exported = Some(LastExport {
+                        kind: ExportKind::Html,
+                        path,
+                        warning: crate::export::format_export_warning(&failed_images, &removed_tags, &removed_attrs),
+                    });
+                }
+                JobResult::PdfExportDone {
+                    path,
+                    failed_images,
+                    removed_tags,
+                    removed_attrs,
+                } => {
+                    self.running_pdf = self.running_pdf.saturating_sub(1);
+                    self.last_exported = Some(LastExport {
+                        kind: ExportKind::Pdf,
                         path,
                         warning: crate::export::format_export_warning(&failed_images, &removed_tags, &removed_attrs),
                     });
@@ -205,6 +247,10 @@ impl JobHub {
                     self.running_html = self.running_html.saturating_sub(1);
                     error = Some(e);
                 }
+                JobResult::PdfFailed(e) => {
+                    self.running_pdf = self.running_pdf.saturating_sub(1);
+                    error = Some(e);
+                }
             }
         }
         PollEvents {
@@ -217,7 +263,7 @@ impl JobHub {
     }
 
     pub fn has_banner(&self) -> bool {
-        self.running_html > 0 || !self.loading_files.is_empty() || self.last_exported.is_some()
+        self.running_html > 0 || self.running_pdf > 0 || !self.loading_files.is_empty() || self.last_exported.is_some()
     }
 
     pub fn floating_banner_ui(&mut self, ctx: &egui::Context) {
@@ -246,6 +292,11 @@ impl JobHub {
                                     ui.spinner();
                                     ui.label(format!("正在读取文件：{name}…"));
                                 });
+                            } else if self.running_pdf > 0 {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label("正在后台导出 PDF…");
+                                });
                             } else if self.running_html > 0 {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
@@ -260,6 +311,10 @@ impl JobHub {
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_else(|| path.display().to_string());
+                        let (open_btn_label, done_label) = match exported.kind {
+                            ExportKind::Html => ("用浏览器打开", format!("✓ 已导出 HTML：{name}")),
+                            ExportKind::Pdf => ("打开文件", format!("✓ 已导出 PDF：{name}")),
+                        };
                         let mut dismiss = false;
                         if let Some(warn_msg) = exported.warning {
                             ui.set_max_width(520.0);
@@ -278,7 +333,7 @@ impl JobHub {
                             });
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(&name).color(spec.muted_fg));
-                                if ui.button("用浏览器打开").clicked() {
+                                if ui.button(open_btn_label).clicked() {
                                     let _ = winutil::open_default(&path.to_string_lossy());
                                 }
                                 if ui.button("打开所在文件夹").clicked() {
@@ -287,12 +342,8 @@ impl JobHub {
                             });
                         } else {
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(format!("✓ 已导出 HTML：{name}"))
-                                        .strong()
-                                        .color(spec.semantic.success),
-                                );
-                                if ui.button("用浏览器打开").clicked() {
+                                ui.label(egui::RichText::new(done_label).strong().color(spec.semantic.success));
+                                if ui.button(open_btn_label).clicked() {
                                     let _ = winutil::open_default(&path.to_string_lossy());
                                 }
                                 if ui.button("打开所在文件夹").clicked() {
@@ -407,5 +458,47 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(saved, vec![img_path]);
+    }
+
+    #[test]
+    fn spawn_pdf_updates_last_exported_and_handles_pdf_failure() {
+        let mut hub = JobHub::default();
+        hub.spawn_pdf(egui::Context::default(), || JobResult::PdfExportDone {
+            path: PathBuf::from("out.pdf"),
+            failed_images: vec!["missing.png".into()],
+            removed_tags: Vec::new(),
+            removed_attrs: Vec::new(),
+        });
+        assert_eq!(hub.running, 1);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let _ = hub.poll();
+            if hub.last_exported.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let exported = hub.last_exported.take().expect("应收到 PdfExportDone");
+        assert_eq!(exported.kind, ExportKind::Pdf);
+        assert_eq!(exported.path, PathBuf::from("out.pdf"));
+        assert!(exported.warning.expect("应包含图片警告").contains("missing.png"));
+        assert_eq!(hub.running_pdf, 0);
+
+        hub.spawn_pdf(egui::Context::default(), || JobResult::Failed("模拟超时".into()));
+        let deadline2 = Instant::now() + Duration::from_secs(5);
+        let mut err = None;
+        while Instant::now() < deadline2 {
+            let ev = hub.poll();
+            if ev.error.is_some() {
+                err = ev.error;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(err.as_deref(), Some("模拟超时"));
+        assert_eq!(hub.running_pdf, 0);
+        assert!(!hub.has_banner());
     }
 }

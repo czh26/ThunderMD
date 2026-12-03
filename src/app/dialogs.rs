@@ -491,15 +491,36 @@ impl MdApp {
             });
     }
 
-    pub(super) fn start_export_dialog(&mut self, ctx: &egui::Context, full_document: bool) {
-        let doc = self.doc();
-        let stem = doc
-            .path
+    fn doc_export_stem(doc: &crate::document::Document) -> String {
+        doc.path
             .as_deref()
             .and_then(Path::file_stem)
             .map(|s| s.to_string_lossy().into_owned())
             .or_else(|| doc.title_hint.clone())
-            .unwrap_or_else(|| "export".into());
+            .unwrap_or_else(|| "export".into())
+    }
+
+    fn build_print_export_options(
+        &self,
+        doc: &crate::document::Document,
+        stem: String,
+    ) -> crate::export::ExportOptions {
+        crate::export::ExportOptions {
+            full_document: true,
+            theme: ThemeId::ZenHorizon,
+            embed_images_base64: true,
+            sanitize_raw_html: self.settings.export_sanitize_raw_html,
+            base_dir: doc.base_dir().map(Path::to_path_buf),
+            sup_sub: self.settings.sup_sub,
+            math: self.settings.math,
+            math_mode: self.settings.export_math_mode,
+            fallback_title: stem,
+        }
+    }
+
+    pub(super) fn start_export_dialog(&mut self, ctx: &egui::Context, full_document: bool) {
+        let doc = self.doc();
+        let stem = Self::doc_export_stem(doc);
         let suffix = if full_document { ".html" } else { ".fragment.html" };
         let default_name = format!("{stem}{suffix}");
 
@@ -542,6 +563,71 @@ impl MdApp {
                 Err(e) => crate::jobs::JobResult::Failed(format!("导出 HTML 失败：{}\n{e}", out_path.display())),
             }
         });
+    }
+
+    pub(super) fn start_export_pdf(&mut self, ctx: &egui::Context) {
+        let Some(edge_exe) = crate::pdf_export::find_edge_executable() else {
+            self.error = Some(crate::pdf_export::EDGE_NOT_FOUND_MESSAGE.to_string());
+            return;
+        };
+
+        let doc = self.doc();
+        let stem = Self::doc_export_stem(doc);
+        let default_name = format!("{stem}.pdf");
+
+        let Some(picked) = rfd::FileDialog::new()
+            .add_filter("PDF 文档", &["pdf"])
+            .add_filter("所有文件", &["*"])
+            .set_file_name(default_name)
+            .save_file()
+        else {
+            return;
+        };
+
+        let out_path = winutil::clean_path(&picked);
+        let md = doc.text.clone();
+        let opts = self.build_print_export_options(doc, stem);
+        self.jobs.spawn_pdf(ctx.clone(), move || {
+            let report = crate::export::export_markdown_with_report(&md, &opts);
+            let temp_html = match crate::pdf_export::write_temp_print_html(&report.html) {
+                Ok(p) => crate::pdf_export::TempFileGuard::new(p),
+                Err(e) => return crate::jobs::JobResult::Failed(e),
+            };
+            if let Err(e) = crate::pdf_export::export_html_to_pdf(&edge_exe, temp_html.path(), &out_path) {
+                return crate::jobs::JobResult::Failed(e);
+            }
+            crate::jobs::JobResult::PdfExportDone {
+                path: out_path,
+                failed_images: report.failed_images,
+                removed_tags: report.removed_tags,
+                removed_attrs: report.removed_attrs,
+            }
+        });
+    }
+
+    pub(super) fn print_current_doc(&mut self) {
+        let doc = self.doc();
+        let stem = Self::doc_export_stem(doc);
+        let opts = self.build_print_export_options(doc, stem);
+        let report = crate::export::export_markdown_with_report(&doc.text, &opts);
+        let printable_html = crate::pdf_export::inject_print_script(&report.html);
+        let temp_path = match crate::pdf_export::write_temp_print_html(&printable_html) {
+            Ok(p) => p,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
+        if let Err(e) = winutil::open_default(&temp_path.to_string_lossy()) {
+            let _ = std::fs::remove_file(&temp_path);
+            self.error = Some(format!("无法在系统默认浏览器中打开打印页：{e}"));
+            return;
+        }
+        if let Some(warn) =
+            crate::export::format_export_warning(&report.failed_images, &report.removed_tags, &report.removed_attrs)
+        {
+            self.show_warn_notice(warn);
+        }
     }
 
     pub(super) fn export_dialog_window(&mut self, ctx: &egui::Context) {

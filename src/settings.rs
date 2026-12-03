@@ -31,6 +31,7 @@ pub enum SidebarTab {
     Files,
     Articles,
     Outline,
+    Search,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -578,5 +579,19 @@ mod tests {
         assert_eq!(empty.recent_commands.len(), MAX_RECENT_COMMANDS);
         assert_eq!(empty.recent_commands[0], "cmd_10");
         assert_eq!(empty.recent_commands.iter().filter(|c| *c == "cmd_10").count(), 1);
+    }
+
+    #[test]
+    fn sidebar_tab_search_roundtrips_and_preserves_legacy_variants() {
+        let legacy: Settings = serde_json::from_str(r#"{ "sidebar_tab": "Articles" }"#).unwrap();
+        assert_eq!(legacy.sidebar_tab, SidebarTab::Articles);
+
+        let search = Settings {
+            sidebar_tab: SidebarTab::Search,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&search).unwrap();
+        let loaded: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.sidebar_tab, SidebarTab::Search);
     }
 }

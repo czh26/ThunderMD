@@ -27,6 +27,7 @@ mod manual;
 mod markdown;
 mod media;
 mod palette;
+mod pdf_export;
 mod preview;
 mod scroll_sync;
 mod settings;

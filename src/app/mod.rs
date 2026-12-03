@@ -12,6 +12,7 @@ use crate::keymap::Keymap;
 use crate::manual::ManualState;
 use crate::markdown::ParseOptions;
 use crate::settings::{Settings, SidebarTab, ViewMode};
+use crate::sidebar::search::DirtyDocSnapshot;
 use crate::sidebar::{SidebarAction, SidebarState};
 use crate::single_instance::{self, SingleInstanceHost};
 use crate::stats::StatsOptions;
@@ -20,6 +21,7 @@ use crate::window_frame::{self, WindowControlBtn};
 use crate::winutil;
 use eframe::egui::{self, Frame, Rect, ViewportCommand};
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -61,6 +63,7 @@ pub struct MdApp {
     pending_utf8_save: Option<PendingUtf8Save>,
     pending_overwrite_save: Option<PendingOverwriteSave>,
     pending_image_saves: Vec<PathBuf>,
+    pending_search_jump: Option<(PathBuf, Range<usize>)>,
     disk_watch: DiskWatchHub,
     last_disk_poll: Instant,
     backup: BackupHub,
@@ -233,6 +236,7 @@ impl MdApp {
             pending_utf8_save: None,
             pending_overwrite_save: None,
             pending_image_saves: Vec::new(),
+            pending_search_jump: None,
             disk_watch: DiskWatchHub::new(cc.egui_ctx.clone()),
             last_disk_poll: Instant::now(),
             backup,
@@ -425,6 +429,21 @@ impl MdApp {
         }
     }
 
+    fn apply_search_jump(&mut self, ctx: &egui::Context, idx: usize, byte_range: Range<usize>) {
+        if self.settings.mode == ViewMode::Preview {
+            self.settings.mode = ViewMode::Split;
+        }
+        let doc = &mut self.docs[idx];
+        doc.scroll_sync.reset();
+        let max_b = doc.text.len();
+        let start = byte_range.start.min(max_b);
+        let end = byte_range.end.min(max_b).max(start);
+        doc.pending_selection = Some(start..end);
+        doc.scroll_to_selection = true;
+        let ed_id = editor::editor_id(doc.uid);
+        ctx.memory_mut(|m| m.request_focus(ed_id));
+    }
+
     fn update_title(&mut self, ctx: &egui::Context) {
         let doc = self.doc();
         let name = doc.display_name();
@@ -529,6 +548,14 @@ impl eframe::App for MdApp {
                         self.settings.record_recent_file(&clean);
                     }
                     self.push_or_activate_doc(doc);
+                    if let Some((jump_path, jump_range)) = self.pending_search_jump.take() {
+                        if crate::sidebar::files::paths_eq(&jump_path, &clean) {
+                            let idx = self.active;
+                            self.apply_search_jump(ctx, idx, jump_range);
+                        } else {
+                            self.pending_search_jump = Some((jump_path, jump_range));
+                        }
+                    }
                 }
                 Err(crate::jobs::FileLoadError::Io(msg)) => {
                     if !loaded.silent {
@@ -672,6 +699,21 @@ impl eframe::App for MdApp {
                 .map(|(d, _, _)| d.headings.clone())
                 .unwrap_or_default();
 
+            let dirty_docs: Vec<DirtyDocSnapshot> = if self.settings.sidebar_tab == SidebarTab::Search {
+                self.docs
+                    .iter()
+                    .filter(|d| !d.is_special() && d.dirty)
+                    .filter_map(|d| {
+                        d.path.as_ref().map(|p| DirtyDocSnapshot {
+                            path: winutil::clean_path(p),
+                            text: d.text.clone(),
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
             let (act_opt, sb_w) = self.sidebar.show(
                 ui,
                 ctx,
@@ -680,6 +722,7 @@ impl eframe::App for MdApp {
                 doc_uid,
                 &headings,
                 top_byte,
+                &dirty_docs,
             );
             self.sidebar_width = sb_w;
             if let Some(act) = act_opt {
@@ -694,6 +737,17 @@ impl eframe::App for MdApp {
                         doc.preview.scroll_to(anchor);
                         doc.pending_selection = Some(byte_offset..byte_offset);
                         doc.scroll_to_selection = true;
+                    }
+                    SidebarAction::OpenSearchMatch { path, byte_range } => {
+                        let clean = winutil::clean_path(&path);
+                        self.open_file(clean.clone());
+                        if let Some(idx) = self.find_open_tab(&clean) {
+                            self.active = idx;
+                            self.pending_search_jump = None;
+                            self.apply_search_jump(ctx, idx, byte_range);
+                        } else if self.jobs.is_loading_file(&clean) {
+                            self.pending_search_jump = Some((clean, byte_range));
+                        }
                     }
                 }
             }

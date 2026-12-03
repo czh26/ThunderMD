@@ -143,7 +143,7 @@ impl FindState {
     }
 }
 
-fn build_regex(spec: &QuerySpec) -> Result<Regex, String> {
+pub(crate) fn build_regex(spec: &QuerySpec) -> Result<Regex, String> {
     let pattern: Cow<'_, str> = if spec.use_regex {
         Cow::Borrowed(spec.query.as_str())
     } else {
@@ -159,7 +159,7 @@ fn is_ascii_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-fn whole_word_ok(text: &str, start: usize, end: usize) -> bool {
+pub(crate) fn whole_word_ok(text: &str, start: usize, end: usize) -> bool {
     let slice = &text[start..end];
     if let Some(first) = slice.chars().next()
         && is_ascii_word(first)

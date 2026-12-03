@@ -19,6 +19,8 @@ pub enum Command {
     ImportHtml,
     ExportHtml,
     ExportHtmlFragment,
+    ExportPdf,
+    Print,
     Quit,
     ViewEdit,
     ViewSplit,
@@ -33,6 +35,7 @@ pub enum Command {
     SidebarFiles,
     SidebarArticles,
     SidebarOutline,
+    SidebarSearch,
     Bold,
     Italic,
     Strikethrough,
@@ -91,6 +94,8 @@ impl Command {
         Self::ImportHtml,
         Self::ExportHtml,
         Self::ExportHtmlFragment,
+        Self::ExportPdf,
+        Self::Print,
         Self::Quit,
         Self::ViewEdit,
         Self::ViewSplit,
@@ -105,6 +110,7 @@ impl Command {
         Self::SidebarFiles,
         Self::SidebarArticles,
         Self::SidebarOutline,
+        Self::SidebarSearch,
         Self::Bold,
         Self::Italic,
         Self::Strikethrough,
@@ -161,6 +167,8 @@ impl Command {
             Self::ImportHtml => "import_html",
             Self::ExportHtml => "export_html",
             Self::ExportHtmlFragment => "export_html_fragment",
+            Self::ExportPdf => "export_pdf",
+            Self::Print => "print",
             Self::Quit => "quit",
             Self::ViewEdit => "view_edit",
             Self::ViewSplit => "view_split",
@@ -175,6 +183,7 @@ impl Command {
             Self::SidebarFiles => "sidebar_files",
             Self::SidebarArticles => "sidebar_articles",
             Self::SidebarOutline => "sidebar_outline",
+            Self::SidebarSearch => "sidebar_search",
             Self::Bold => "bold",
             Self::Italic => "italic",
             Self::Strikethrough => "strikethrough",
@@ -237,6 +246,8 @@ impl Command {
             Self::ImportHtml => "导入 HTML…",
             Self::ExportHtml => "导出 HTML…",
             Self::ExportHtmlFragment => "导出 HTML 片段…",
+            Self::ExportPdf => "导出 PDF…",
+            Self::Print => "打印…",
             Self::Quit => "退出",
             Self::ViewEdit => "编辑视图",
             Self::ViewSplit => "分屏视图",
@@ -251,6 +262,7 @@ impl Command {
             Self::SidebarFiles => "侧边栏：文件树",
             Self::SidebarArticles => "侧边栏：文章列表",
             Self::SidebarOutline => "侧边栏：大纲",
+            Self::SidebarSearch => "侧边栏：搜索",
             Self::Bold => "粗体",
             Self::Italic => "斜体",
             Self::Strikethrough => "删除线",
@@ -309,6 +321,8 @@ impl Command {
             Self::ImportHtml => "import html",
             Self::ExportHtml => "export html",
             Self::ExportHtmlFragment => "export html fragment",
+            Self::ExportPdf => "export pdf",
+            Self::Print => "print",
             Self::Quit => "quit exit",
             Self::ViewEdit => "view edit",
             Self::ViewSplit => "view split",
@@ -323,6 +337,7 @@ impl Command {
             Self::SidebarFiles => "sidebar files",
             Self::SidebarArticles => "sidebar articles",
             Self::SidebarOutline => "sidebar outline",
+            Self::SidebarSearch => "search in workspace",
             Self::Bold => "bold",
             Self::Italic => "italic",
             Self::Strikethrough => "strikethrough",
@@ -382,6 +397,8 @@ impl Command {
             | Self::ImportHtml
             | Self::ExportHtml
             | Self::ExportHtmlFragment
+            | Self::ExportPdf
+            | Self::Print
             | Self::Quit => "文件与标签",
             Self::Find
             | Self::Replace
@@ -419,7 +436,11 @@ impl Command {
             | Self::FontBigger
             | Self::FontSmaller
             | Self::FontReset => "视图与字号",
-            Self::ToggleSidebar | Self::SidebarFiles | Self::SidebarArticles | Self::SidebarOutline => "侧边栏",
+            Self::ToggleSidebar
+            | Self::SidebarFiles
+            | Self::SidebarArticles
+            | Self::SidebarOutline
+            | Self::SidebarSearch => "侧边栏",
             Self::ToggleDayNight | Self::Theme01 | Self::Theme02 | Self::Theme03 | Self::Theme04 | Self::Theme05 => {
                 "外观与主题"
             }
@@ -444,7 +465,12 @@ impl Command {
             Self::OpenFolder => ctrl_shift(Key::O),
             Self::Save => ctrl(Key::S),
             Self::SaveAs => ctrl_shift(Key::S),
-            Self::ImportHtml | Self::ExportHtml | Self::ExportHtmlFragment | Self::CopyAsMarkdown => None,
+            Self::ImportHtml
+            | Self::ExportHtml
+            | Self::ExportHtmlFragment
+            | Self::ExportPdf
+            | Self::Print
+            | Self::CopyAsMarkdown => None,
             Self::Quit => ctrl(Key::Q),
             Self::ViewEdit => ctrl(Key::Num1),
             Self::ViewSplit => ctrl(Key::Num2),
@@ -459,6 +485,7 @@ impl Command {
             Self::SidebarFiles => ctrl_shift(Key::Num1),
             Self::SidebarArticles => ctrl_shift(Key::Num2),
             Self::SidebarOutline => ctrl_shift(Key::Num3),
+            Self::SidebarSearch => ctrl_shift(Key::F),
             Self::Bold => ctrl_shift(Key::B),
             Self::Italic => ctrl(Key::I),
             Self::Strikethrough => ctrl_shift(Key::X),
@@ -501,6 +528,8 @@ impl Command {
                 | Self::SaveAs
                 | Self::ExportHtml
                 | Self::ExportHtmlFragment
+                | Self::ExportPdf
+                | Self::Print
                 | Self::ViewEdit
                 | Self::ViewSplit
                 | Self::ViewPreview
