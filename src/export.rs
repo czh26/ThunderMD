@@ -107,7 +107,7 @@ pub fn export_markdown_with_report(md: &str, opts: &ExportOptions) -> ExportRepo
         translator.process_event(ev);
     }
 
-    let (doc_title, out_events, failed_images, has_math) = translator.finish();
+    let (doc_title, out_events, failed_images, has_math, has_mermaid) = translator.finish();
 
     let mut body = String::new();
     pulldown_cmark::html::push_html(&mut body, out_events.into_iter());
@@ -121,7 +121,7 @@ pub fn export_markdown_with_report(md: &str, opts: &ExportOptions) -> ExportRepo
     };
 
     let html = if opts.full_document {
-        wrap_full_document(&doc_title, &body, opts.theme, has_math, opts.math_mode)
+        wrap_full_document(&doc_title, &body, opts.theme, has_math, opts.math_mode, has_mermaid)
     } else {
         body
     };
@@ -186,6 +186,7 @@ impl TocBuilder {
 struct CodeScanState {
     active_lang: Option<String>,
     buf: String,
+    has_mermaid: bool,
     ctx: eframe::egui::Context,
     style: eframe::egui::Style,
     theme: egui_extras::syntax_highlighting::CodeTheme,
@@ -196,6 +197,7 @@ impl CodeScanState {
         Self {
             active_lang: None,
             buf: String::new(),
+            has_mermaid: false,
             ctx: eframe::egui::Context::default(),
             style: eframe::egui::Style::default(),
             theme: theme.spec().code.to_code_theme(14.0),
@@ -224,7 +226,12 @@ impl CodeScanState {
             Event::End(TagEnd::CodeBlock) => {
                 let lang = self.active_lang.take().unwrap_or_default();
                 let raw_code = self.buf.strip_suffix('\n').unwrap_or(&self.buf);
-                let html = render_code_html(&lang, raw_code, &self.ctx, &self.style, &self.theme);
+                let html = if lang.eq_ignore_ascii_case("mermaid") {
+                    self.has_mermaid = true;
+                    format!("<pre class=\"mermaid\">{}</pre>\n", html_escape(raw_code))
+                } else {
+                    render_code_html(&lang, raw_code, &self.ctx, &self.style, &self.theme)
+                };
                 self.buf.clear();
                 Some(Event::Html(html.into()))
             }
@@ -519,10 +526,16 @@ impl<'a> ExportEventTranslator<'a> {
         }
     }
 
-    fn finish(mut self) -> (String, Vec<Event<'static>>, Vec<String>, bool) {
+    fn finish(mut self) -> (String, Vec<Event<'static>>, Vec<String>, bool, bool) {
         self.para.flush_remaining(&mut self.out_events);
         let doc_title = self.toc.doc_title(&self.opts.fallback_title);
-        (doc_title, self.out_events, self.failed_images, self.has_math)
+        (
+            doc_title,
+            self.out_events,
+            self.failed_images,
+            self.has_math,
+            self.code.has_mermaid,
+        )
     }
 }
 
@@ -893,8 +906,16 @@ fn css_hex(c: Color32) -> String {
 }
 
 const KATEX_VERSION: &str = "0.16.11";
+const MERMAID_VERSION: &str = "11.6.0";
 
-fn wrap_full_document(title: &str, body: &str, theme: ThemeId, has_math: bool, math_mode: ExportMathMode) -> String {
+fn wrap_full_document(
+    title: &str,
+    body: &str,
+    theme: ThemeId,
+    has_math: bool,
+    math_mode: ExportMathMode,
+    has_mermaid: bool,
+) -> String {
     let css = &theme.spec().export_css;
     let bg = css_hex(css.bg);
     let fg = css_hex(css.fg);
@@ -917,6 +938,11 @@ fn wrap_full_document(title: &str, body: &str, theme: ThemeId, has_math: bool, m
     } else {
         ""
     };
+    let mermaid_css = if has_mermaid {
+        "\n  pre.mermaid { background: transparent; border: none; text-align: center; }"
+    } else {
+        ""
+    };
     let inject_katex = has_math && math_mode == ExportMathMode::KatexCdn;
     let math_head = if inject_katex {
         format!(
@@ -925,13 +951,18 @@ fn wrap_full_document(title: &str, body: &str, theme: ThemeId, has_math: bool, m
     } else {
         String::new()
     };
-    let math_scripts = if inject_katex {
-        format!(
+    let mut extra_scripts = String::new();
+    if inject_katex {
+        extra_scripts.push_str(&format!(
             "<script defer src=\"https://cdn.jsdelivr.net/npm/katex@{KATEX_VERSION}/dist/katex.min.js\"></script>\n<script defer src=\"https://cdn.jsdelivr.net/npm/katex@{KATEX_VERSION}/dist/contrib/auto-render.min.js\" onload=\"renderMathInElement(document.body,{{delimiters:[{{left:'\\\\[',right:'\\\\]',display:true}},{{left:'\\\\(',right:'\\\\)',display:false}}],throwOnError:false}});\"></script>\n"
-        )
-    } else {
-        String::new()
-    };
+        ));
+    }
+    if has_mermaid {
+        let mermaid_theme = if theme.is_dark() { "dark" } else { "default" };
+        extra_scripts.push_str(&format!(
+            "<script src=\"https://cdn.jsdelivr.net/npm/mermaid@{MERMAID_VERSION}/dist/mermaid.min.js\"></script>\n<script>mermaid.initialize({{ startOnLoad: true, theme: '{mermaid_theme}' }});</script>\n"
+        ));
+    }
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -968,14 +999,14 @@ fn wrap_full_document(title: &str, body: &str, theme: ThemeId, has_math: bool, m
   .alert-tip {{ border-left-color: {alert_tip}; }}
   .alert-important {{ border-left-color: {alert_important}; }}
   .alert-warning {{ border-left-color: {alert_warning}; }}
-  .alert-caution {{ border-left-color: {alert_caution}; }}{math_css}
+  .alert-caution {{ border-left-color: {alert_caution}; }}{math_css}{mermaid_css}
 </style>
 </head>
 <body>
 <article class="markdown-body">
 {body}
 </article>
-{math_scripts}</body>
+{extra_scripts}</body>
 </html>
 "#,
         html_escape(title),
@@ -1619,5 +1650,61 @@ fn hi() {}
         assert!(no_math_html.contains("价格 $5 和 $10"));
         assert!(!no_math_html.contains("katex"));
         assert!(!no_math_html.contains("math inline"));
+    }
+
+    #[test]
+    fn export_mermaid_escapes_html_and_injects_script_with_theme_only_when_present() {
+        let md_mermaid = "```Mermaid\ngraph LR\n    A[\"x < y & z\"] --> B\n```\n";
+        let light_html = export_markdown(
+            md_mermaid,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
+                fallback_title: "Mermaid 浅色".into(),
+            },
+        );
+        assert!(
+            light_html.contains("<pre class=\"mermaid\">graph LR\n    A[&quot;x &lt; y &amp; z&quot;] --&gt; B</pre>")
+        );
+        assert!(light_html.contains(&format!("mermaid@{MERMAID_VERSION}/dist/mermaid.min.js")));
+        assert!(light_html.contains("mermaid.initialize({ startOnLoad: true, theme: 'default' });"));
+
+        let dark_html = export_markdown(
+            md_mermaid,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::CarbonGold,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
+                fallback_title: "Mermaid 深色".into(),
+            },
+        );
+        assert!(dark_html.contains("mermaid.initialize({ startOnLoad: true, theme: 'dark' });"));
+
+        let plain_html = export_markdown(
+            "```rust\nlet x = 1;\n```\n",
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::CarbonGold,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
+                fallback_title: "无 Mermaid".into(),
+            },
+        );
+        assert!(!plain_html.contains("mermaid"));
     }
 }

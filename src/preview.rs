@@ -608,8 +608,13 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
             render_inline(ui, inline, rcx);
         }
         Block::Code { lang, code } => {
-            let scroll_id = rcx.next_scroll_id("code_scroll");
-            render_code(ui, lang, code, rcx.th, rcx.code_line_numbers, scroll_id);
+            if lang.eq_ignore_ascii_case("mermaid") {
+                let card_id = rcx.next_scroll_id("mermaid_card");
+                render_mermaid_card(ui, code, rcx.th, card_id);
+            } else {
+                let scroll_id = rcx.next_scroll_id("code_scroll");
+                render_code(ui, lang, code, rcx.th, rcx.code_line_numbers, scroll_id);
+            }
         }
         Block::Quote { kind, blocks } => {
             let (bar, title_col, title) = match kind {
@@ -724,6 +729,79 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
             render_math_block(ui, expr, th);
         }
     }
+}
+
+fn render_mermaid_card(ui: &mut egui::Ui, code: &str, th: &Theme, card_id: (&'static str, u64, usize, usize)) {
+    let size = th.size;
+    let state_id = ui.make_persistent_id(card_id);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
+
+    egui::Frame::new()
+        .fill(th.panel_bg)
+        .stroke(Stroke::new(1.0, th.border))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let arrow = if state.is_open() { "▾" } else { "▸" };
+            let hdr_rect = ui
+                .horizontal(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(arrow).size(size * 0.95).color(th.weak)).selectable(false));
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Mermaid 图表（导出 HTML 后渲染）")
+                                .font(FontId::new(size * 0.95, bold_family()))
+                                .color(th.heading),
+                        )
+                        .selectable(false),
+                    );
+                })
+                .response
+                .rect;
+            let hdr_resp = ui.interact(hdr_rect, state_id.with("hdr"), Sense::click());
+            if hdr_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if hdr_resp.clicked() {
+                state.toggle(ui);
+                state.store(ui.ctx());
+            }
+            if state.is_open() {
+                ui.add_space(size * 0.45);
+                let full = ui.available_rect_before_wrap();
+                ui.painter().hline(
+                    full.x_range(),
+                    full.top(),
+                    Stroke::new(1.0, th.border.gamma_multiply(0.6)),
+                );
+                ui.add_space(size * 0.45);
+                let code_size = size * 0.86;
+                let line_h = size * 1.42;
+                let mut job = egui::text::LayoutJob::simple(
+                    code.to_string(),
+                    FontId::monospace(code_size),
+                    th.text,
+                    f32::INFINITY,
+                );
+                for s in &mut job.sections {
+                    s.format.line_height = Some(line_h);
+                }
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                ui.scope(|ui| {
+                    let needs_scroll = galley.size().x > ui.available_width() + 0.5;
+                    let vis = theme::configure_horizontal_scroll(ui, needs_scroll);
+                    egui::ScrollArea::horizontal()
+                        .id_salt(("mermaid_code_scroll", card_id))
+                        .scroll_bar_visibility(vis)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(galley).selectable(true));
+                        });
+                });
+            }
+        });
 }
 
 fn render_math_block(ui: &mut egui::Ui, expr: &str, th: &Theme) -> Rect {
@@ -2151,6 +2229,103 @@ TABLE_AFTER_PARAGRAPH
             let has_code_card = rects.iter().any(|(_, r)| r.fill == th.code_bg);
             assert!(has_code_card, "{theme_id:?}: code block should render with code_bg");
             assert_ne!(th.math_block_bg, th.code_bg);
+        }
+    }
+
+    #[test]
+    fn mermaid_code_block_renders_collapsible_placeholder_card_across_themes() {
+        let md = "```MeRmAiD\ngraph TD\n    A --> B\n```\n";
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        for theme_id in ThemeId::ALL {
+            crate::theme::apply(&ctx, theme_id);
+            let th = Theme::from_theme(theme_id, 16.0, 1.6, 0.75);
+            let opts = ParseOptions {
+                sup_sub: false,
+                front_matter: false,
+                math: true,
+            };
+            let doc = markdown::parse(md, &th, &opts);
+            let mut preview = PreviewState::default();
+            let preview_opts = PreviewOptions {
+                base_dir: None,
+                code_line_numbers: true,
+                max_content_width: 0.0,
+                allow_local_open: true,
+                pending_images: None,
+            };
+            let run = |preview: &mut PreviewState, events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(520.0, 400.0))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let _ = preview.ui(ui, 400 + theme_id.index() as u64, &doc, &th, 1, preview_opts);
+                    });
+                });
+                out.textures_delta.clear();
+                let mut rects = Vec::new();
+                let mut texts = Vec::new();
+                for cs in &out.shapes {
+                    collect_clipped_rects_and_texts(&cs.shape, cs.clip_rect, &mut rects, &mut texts);
+                }
+                let owned_rects: Vec<(Rect, Color32)> = rects.into_iter().map(|(_, r)| (r.rect, r.fill)).collect();
+                let owned_texts: Vec<(egui::Pos2, String)> = texts
+                    .into_iter()
+                    .map(|t| (t.pos, t.galley.text().to_string()))
+                    .collect();
+                (owned_rects, owned_texts)
+            };
+
+            // 1. 默认展开：标题 + 源码均显示，且使用主题 panel_bg
+            let (rects1, texts1) = run(&mut preview, Vec::new());
+            let title_pos = texts1
+                .iter()
+                .find(|(_, txt)| txt.contains("Mermaid 图表（导出 HTML 后渲染）"))
+                .expect("mermaid placeholder title should render")
+                .0;
+            assert!(
+                texts1.iter().any(|(_, txt)| txt.contains("A --> B")),
+                "{theme_id:?}: mermaid source should be visible when expanded"
+            );
+            assert!(
+                rects1
+                    .iter()
+                    .any(|(rect, fill)| *fill == th.panel_bg && rect.contains(title_pos + vec2(4.0, 4.0))),
+                "{theme_id:?}: mermaid card should use themed panel_bg"
+            );
+
+            // 2. 点击标题折叠后源码隐藏，再次点击恢复展开
+            let click_at = |p: egui::Pos2| {
+                vec![
+                    egui::Event::PointerMoved(p),
+                    egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            let (_, texts2) = run(&mut preview, click_at(title_pos + vec2(10.0, 6.0)));
+            assert!(
+                !texts2.iter().any(|(_, txt)| txt.contains("A --> B")),
+                "{theme_id:?}: mermaid source should hide when collapsed"
+            );
+            let (_, texts3) = run(&mut preview, click_at(title_pos + vec2(10.0, 6.0)));
+            assert!(
+                texts3.iter().any(|(_, txt)| txt.contains("A --> B")),
+                "{theme_id:?}: mermaid source should show again when re-expanded"
+            );
         }
     }
 }
