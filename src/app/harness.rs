@@ -389,6 +389,7 @@ mod tests {
             auto_pair: true,
             auto_pair_in_code: true,
             paste_html_as_md: false,
+            show_line_numbers: true,
             base_dir: Some(doc_dir.clone()),
         };
         let mut run_ed = || {

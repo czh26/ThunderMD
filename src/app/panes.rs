@@ -209,6 +209,7 @@ impl MdApp {
             auto_pair: self.settings.auto_pair,
             auto_pair_in_code: self.settings.auto_pair_in_code,
             paste_html_as_md: self.settings.paste_html_as_md,
+            show_line_numbers: self.settings.show_line_numbers,
             base_dir: self.doc().base_dir().map(Path::to_path_buf),
         };
         if !sync_enabled {
@@ -393,7 +394,8 @@ impl MdApp {
             || self.pending_utf8_save.is_some()
             || self.pending_overwrite_save.is_some()
             || self.recovery_dialog_open
-            || self.stats_popup_open;
+            || self.stats_popup_open
+            || self.goto_line_open;
         let cfg = ManualViewCfg {
             editor_font_size: self.settings.editor_font_size,
             editor_font_family: &self.settings.editor_font_family,

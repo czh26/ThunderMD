@@ -125,6 +125,19 @@ impl MdApp {
         doc.find.ensure_updated(ctx, &doc.text, doc.version, true);
     }
 
+    fn open_goto_line(&mut self) {
+        if self.doc().is_special() {
+            return;
+        }
+        if self.settings.mode == ViewMode::Preview {
+            self.settings.mode = ViewMode::Split;
+        }
+        self.goto_line_open = true;
+        self.goto_line_focus = true;
+        self.goto_line_error = None;
+        self.goto_line_ime_composing = false;
+    }
+
     fn step_find(&mut self, ctx: &egui::Context, forward: bool) {
         if self.settings.mode == ViewMode::Preview {
             self.settings.mode = ViewMode::Split;
@@ -330,6 +343,7 @@ impl MdApp {
             Command::Replace => self.open_find(ctx, true),
             Command::FindNext => self.step_find(ctx, true),
             Command::FindPrev => self.step_find(ctx, false),
+            Command::GotoLine => self.open_goto_line(),
             Command::Bold => self.run_editor_format(ctx, editor::toggle_bold),
             Command::Italic => self.run_editor_format(ctx, editor::toggle_italic),
             Command::Strikethrough => self.run_editor_format(ctx, editor::toggle_strikethrough),
@@ -442,6 +456,7 @@ impl MdApp {
             && !self.settings_open
             && !self.shortcuts_ui.open
             && !self.recovery_dialog_open
+            && !self.goto_line_open
             && self.confirm.is_none()
             && self.error.is_none()
             && !self.export_dialog_open
@@ -504,7 +519,8 @@ impl MdApp {
             || !self.pending_decode_fallback.is_empty()
             || !self.pending_large_file_confirm.is_empty()
             || self.pending_utf8_save.is_some()
-            || self.pending_overwrite_save.is_some();
+            || self.pending_overwrite_save.is_some()
+            || self.goto_line_open;
         if self.table_dialog_open
             && !other_blocking_overlay
             && !egui::Popup::is_any_open(ctx)

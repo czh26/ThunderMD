@@ -347,6 +347,16 @@ impl MdApp {
                                 );
                                 dialog::setting_toggle_row(
                                     ui,
+                                    "toggle_show_line_numbers",
+                                    "显示行号",
+                                    &mut self.settings.show_line_numbers,
+                                    true,
+                                    0,
+                                    None,
+                                    |_| {},
+                                );
+                                dialog::setting_toggle_row(
+                                    ui,
                                     "toggle_auto_pair",
                                     "自动闭合括号与引号",
                                     &mut self.settings.auto_pair,

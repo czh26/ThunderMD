@@ -232,7 +232,13 @@ impl MdApp {
             });
 
             ui.menu_button("编辑", |ui| {
-                for cmd in [Command::Find, Command::Replace, Command::FindNext, Command::FindPrev] {
+                for cmd in [
+                    Command::Find,
+                    Command::Replace,
+                    Command::FindNext,
+                    Command::FindPrev,
+                    Command::GotoLine,
+                ] {
                     if self.menu_btn(ui, cmd) {
                         pending_cmd = Some(cmd);
                         ui.close();
@@ -373,6 +379,7 @@ impl MdApp {
                     ui.checkbox(&mut self.settings.code_line_numbers, "代码块显示行号");
                     ui.separator();
                     ui.label(egui::RichText::new("编辑器与标签").strong());
+                    ui.checkbox(&mut self.settings.show_line_numbers, "显示行号");
                     ui.checkbox(&mut self.settings.auto_pair, "自动闭合括号与引号");
                     ui.add_enabled(
                         self.settings.auto_pair,

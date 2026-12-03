@@ -37,20 +37,133 @@ pub fn sorted_char_range(r: CCursorRange) -> Range<usize> {
     a.min(b)..a.max(b)
 }
 
-pub fn current_selection_chars(ctx: &egui::Context, uid: u64, text: &str) -> Range<usize> {
+pub fn current_cursor_and_selection_chars(ctx: &egui::Context, uid: u64, text: &str) -> (usize, Range<usize>) {
     if let Some(state) = egui::TextEdit::load_state(ctx, editor_id(uid))
         && let Some(cr) = state.cursor.char_range()
     {
-        let r = sorted_char_range(cr);
         let max_c = text.chars().count();
-        return r.start.min(max_c)..r.end.min(max_c);
+        let primary = cr.primary.index.0.min(max_c);
+        let r = sorted_char_range(cr);
+        return (primary, r.start.min(max_c)..r.end.min(max_c));
     }
-    0..0
+    (0, 0..0)
+}
+
+pub fn current_selection_chars(ctx: &egui::Context, uid: u64, text: &str) -> Range<usize> {
+    current_cursor_and_selection_chars(ctx, uid, text).1
 }
 
 pub fn current_cursor_byte(ctx: &egui::Context, doc: &Document) -> usize {
     let r = current_selection_chars(ctx, doc.uid, &doc.text);
     char_to_byte(&doc.text, r.start)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorPosition {
+    /// 1-based 行号
+    pub line: usize,
+    /// 1-based 列号（按 Unicode 标量值计数）
+    pub col: usize,
+    /// 选区包含的字符数（无选区时为 0，按 Unicode 标量值计数）
+    pub selected_chars: usize,
+}
+
+/// 纯函数计算主光标的 1-based 行列号与选区字数（正确处理中文、Emoji 与 `\r\n`）。
+#[allow(dead_code)]
+pub fn compute_cursor_position(text: &str, primary_char: usize, sel_chars: Range<usize>) -> CursorPosition {
+    let sel_start = sel_chars.start.min(sel_chars.end);
+    let sel_end = sel_chars.start.max(sel_chars.end);
+    let stop_at = primary_char.max(sel_end);
+
+    let mut line = 1usize;
+    let mut col = 1usize;
+    let mut selected_chars = 0usize;
+    let mut chars = text.chars().peekable();
+    let mut idx = 0usize;
+
+    while idx < stop_at {
+        let Some(ch) = chars.next() else {
+            break;
+        };
+        let crlf_cr = ch == '\r' && chars.peek() == Some(&'\n');
+        if idx < primary_char {
+            if ch == '\n' {
+                line += 1;
+                col = 1;
+            } else if !crlf_cr {
+                col += 1;
+            }
+        }
+        if idx >= sel_start && idx < sel_end && !crlf_cr {
+            selected_chars += 1;
+        }
+        idx += 1;
+    }
+
+    CursorPosition {
+        line,
+        col,
+        selected_chars,
+    }
+}
+
+/// 利用 `Highlighter` 已缓存的行起始字符索引，以 O(log L) 计算当前光标行列与选区字符数。
+pub fn cursor_position_cached(ctx: &egui::Context, doc: &Document) -> CursorPosition {
+    let (primary, sel) = current_cursor_and_selection_chars(ctx, doc.uid, &doc.text);
+    let starts = doc.hl.line_start_chars();
+    let line_idx = starts.partition_point(|&s| s <= primary).saturating_sub(1);
+    CursorPosition {
+        line: line_idx + 1,
+        col: primary.saturating_sub(starts[line_idx]) + 1,
+        selected_chars: sel.end.saturating_sub(sel.start),
+    }
+}
+
+/// 解析 `Ctrl+G` 跳转到行输入：支持 `"行"` 或 `"行:列"`（支持全角冒号 `：`；均 1-based）。
+pub fn parse_goto_line_input(input: &str) -> Option<(usize, Option<usize>)> {
+    let s = input.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some((l_str, c_str)) = s.split_once([':', '：']) {
+        let line = l_str.trim().parse::<usize>().ok()?;
+        let col = c_str.trim().parse::<usize>().ok()?;
+        Some((line, Some(col)))
+    } else {
+        let line = s.parse::<usize>().ok()?;
+        Some((line, None))
+    }
+}
+
+/// 将 1-based `(行, 可选列)` 解析并钳位到文本中的合法 UTF-8 字节偏移。
+pub fn resolve_goto_byte_offset(text: &str, line_1based: usize, col_1based: Option<usize>) -> usize {
+    let target_line = line_1based.max(1);
+    let target_col = col_1based.unwrap_or(1).max(1);
+    let mut line_start = 0usize;
+    let mut last_line = "";
+    let mut last_start = 0usize;
+
+    for (idx, raw_line) in text.split('\n').enumerate() {
+        let content = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        last_line = content;
+        last_start = line_start;
+        if idx + 1 == target_line {
+            let col_off = content
+                .char_indices()
+                .nth(target_col - 1)
+                .map(|(b, _)| b)
+                .unwrap_or(content.len());
+            return line_start + col_off;
+        }
+        line_start += raw_line.len() + 1;
+    }
+
+    let col_off = last_line
+        .char_indices()
+        .nth(target_col - 1)
+        .map(|(b, _)| b)
+        .unwrap_or(last_line.len());
+    last_start + col_off
 }
 
 /// 编程式修改文本：一次调用 = 一个撤销点（确保一次 Ctrl+Z 精确回到修改前）。
@@ -493,6 +606,7 @@ pub struct EditorConfig {
     pub auto_pair: bool,
     pub auto_pair_in_code: bool,
     pub paste_html_as_md: bool,
+    pub show_line_numbers: bool,
     pub base_dir: Option<PathBuf>,
 }
 
@@ -750,32 +864,29 @@ pub fn show_synced(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig, ap
 
     let sa_out = {
         let Document { text, hl, find, .. } = doc;
+        let total_lines = hl.ensure_line_index(version, text.as_str());
         let find_synced = find.open
             && find.is_synced_with(version)
             && !find.matches.is_empty()
             && text.len() == find.cached_text_len();
-        let mut layouter_calls = 0usize;
 
-        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-            let s = buf.as_str();
-            let mid_frame_mutated = layouter_calls > 0;
-            layouter_calls += 1;
-            let overlay =
-                (!mid_frame_mutated && find_synced && s.len() == find.cached_text_len()).then_some(FindOverlay {
-                    matches: find.matches.as_slice(),
-                    current: Some(find.current),
-                    key: find.overlay_key,
-                });
-            hl.layout_galley(
-                ui,
-                version,
-                s,
-                theme_id,
-                &font_id,
-                wrap_width,
-                overlay,
-                mid_frame_mutated,
-            )
+        let gutter_font = egui::FontId::new(
+            (cfg.font_size * 0.88).clamp(9.5, 28.0),
+            FontFamily::Name("editor".into()),
+        );
+        let gutter_pad_left = 10.0;
+        let gutter_pad_right = 10.0;
+        let gutter_w = if cfg.show_line_numbers {
+            let digits = (total_lines.max(1).ilog10() as usize + 1).max(2);
+            let sample = "8".repeat(digits);
+            let num_w = ui.fonts_mut(|f| {
+                f.layout_no_wrap(sample, gutter_font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            });
+            (gutter_pad_left + num_w + gutter_pad_right).ceil()
+        } else {
+            0.0
         };
 
         let mut sa = egui::ScrollArea::vertical()
@@ -787,60 +898,224 @@ pub fn show_synced(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig, ap
 
         sa.show(ui, |ui| {
             let avail_size = ui.available_size();
-            let (pad, target_w) = if max_width > 0.0 && avail_size.x > max_width + 24.0 {
-                (((avail_size.x - max_width) * 0.5).max(0.0), max_width)
+            let (pad, target_w) = if max_width > 0.0 && avail_size.x > max_width + gutter_w + 24.0 {
+                (((avail_size.x - max_width - gutter_w) * 0.5).max(0.0), max_width)
             } else {
                 (0.0, f32::INFINITY)
             };
-            let min_sz = if pad > 0.0 {
-                vec2(target_w, avail_size.y)
+            let edit_w = if pad > 0.0 {
+                target_w
             } else {
-                avail_size
+                (avail_size.x - gutter_w).max(1.0)
             };
-            let mut render_edit = |ui: &mut egui::Ui| {
-                let cur_line_slot = ui.painter().add(egui::Shape::Noop);
-                let out = TextEdit::multiline(text)
-                    .id(id)
-                    .desired_width(target_w)
-                    .min_size(min_sz)
-                    .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                        left: 18,
-                        right: 16,
-                        top: 14,
-                        bottom: 32,
-                    }))
-                    .lock_focus(true)
-                    .layouter(&mut layouter)
-                    .show(ui);
-                if out.response.response.has_focus()
-                    && let Some(cr) = out.cursor_range
-                    && cr.primary == cr.secondary
-                {
-                    let spec = crate::theme::current(&ctx);
-                    let c_rect = out
-                        .galley
-                        .pos_from_cursor(cr.primary)
-                        .translate(out.galley_pos.to_vec2());
-                    let band = egui::Rect::from_min_max(
-                        egui::pos2(out.response.response.rect.left(), c_rect.top()),
-                        egui::pos2(out.response.response.rect.right(), c_rect.bottom()),
+            let min_sz = vec2(edit_w, avail_size.y);
+            let left_margin = if cfg.show_line_numbers { 12 } else { 18 };
+
+            let (gutter_stub, output) = {
+                let mut layouter_calls = 0usize;
+                let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+                    let s = buf.as_str();
+                    let mid_frame_mutated = layouter_calls > 0;
+                    layouter_calls += 1;
+                    let overlay = (!mid_frame_mutated && find_synced && s.len() == find.cached_text_len()).then_some(
+                        FindOverlay {
+                            matches: find.matches.as_slice(),
+                            current: Some(find.current),
+                            key: find.overlay_key,
+                        },
                     );
-                    ui.painter().set(
-                        cur_line_slot,
-                        egui::Shape::rect_filled(band, 0.0, spec.editor.current_line_bg),
-                    );
+                    hl.layout_galley(
+                        ui,
+                        version,
+                        s,
+                        theme_id,
+                        &font_id,
+                        wrap_width,
+                        overlay,
+                        mid_frame_mutated,
+                    )
+                };
+
+                let mut render_edit = |ui: &mut egui::Ui| {
+                    let cur_line_slot = ui.painter().add(egui::Shape::Noop);
+                    let out = TextEdit::multiline(text)
+                        .id(id)
+                        .desired_width(target_w)
+                        .min_size(min_sz)
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                            left: left_margin,
+                            right: 16,
+                            top: 14,
+                            bottom: 32,
+                        }))
+                        .lock_focus(true)
+                        .layouter(&mut layouter)
+                        .show(ui);
+                    if out.response.response.has_focus()
+                        && let Some(cr) = out.cursor_range
+                        && cr.primary == cr.secondary
+                    {
+                        let spec = crate::theme::current(&ctx);
+                        let c_rect = out
+                            .galley
+                            .pos_from_cursor(cr.primary)
+                            .translate(out.galley_pos.to_vec2());
+                        let band = egui::Rect::from_min_max(
+                            egui::pos2(out.response.response.rect.left(), c_rect.top()),
+                            egui::pos2(out.response.response.rect.right(), c_rect.bottom()),
+                        );
+                        ui.painter().set(
+                            cur_line_slot,
+                            egui::Shape::rect_filled(band, 0.0, spec.editor.current_line_bg),
+                        );
+                    }
+                    out
+                };
+
+                if pad > 0.0 || cfg.show_line_numbers {
+                    ui.with_layout(egui::Layout::left_to_right(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        if pad > 0.0 {
+                            ui.add_space(pad);
+                        }
+                        let stub = cfg
+                            .show_line_numbers
+                            .then(|| ui.allocate_exact_size(vec2(gutter_w, 1.0), egui::Sense::hover()).0);
+                        let out = render_edit(ui);
+                        (stub, out)
+                    })
+                    .inner
+                } else {
+                    (None, render_edit(ui))
                 }
-                out
             };
-            let output = if pad > 0.0 {
-                ui.horizontal(|ui| {
-                    ui.add_space(pad);
-                    render_edit(ui)
-                })
-                .inner
-            } else {
-                render_edit(ui)
-            };
+
+            let spec = crate::theme::current(&ctx);
+            let ppp = ctx.pixels_per_point().max(1.0);
+            let rows = &output.galley.rows;
+            let clip = ui.clip_rect();
+            let edit_rect = output.response.response.rect;
+            let vis_top = clip.top() - output.galley_pos.y;
+            let vis_bot = clip.bottom() - output.galley_pos.y;
+            let first_vis = rows.partition_point(|r| r.max_y() < vis_top);
+            let end_vis = rows.partition_point(|r| r.min_y() <= vis_bot);
+
+            if let Some((cached_galley, row_meta)) = hl.galley_rows_meta()
+                && std::sync::Arc::ptr_eq(cached_galley, &output.galley)
+                && row_meta.len() == rows.len()
+            {
+                if let Some(stub) = gutter_stub {
+                    let gutter_rect = egui::Rect::from_min_max(
+                        egui::pos2(stub.left(), edit_rect.top()),
+                        egui::pos2(stub.right(), edit_rect.bottom()),
+                    );
+                    let gutter_clip = clip.intersect(gutter_rect);
+                    let active_line = output.cursor_range.map(|cr| {
+                        let primary_char = cr.primary.index.0;
+                        hl.line_start_chars().partition_point(|&s| s <= primary_char).max(1)
+                    });
+
+                    if output.response.response.has_focus()
+                        && let Some(cr) = output.cursor_range
+                        && cr.primary == cr.secondary
+                    {
+                        let c_rect = output
+                            .galley
+                            .pos_from_cursor(cr.primary)
+                            .translate(out_galley_pos(&output));
+                        let g_band = egui::Rect::from_min_max(
+                            egui::pos2(gutter_rect.left(), c_rect.top()),
+                            egui::pos2(gutter_rect.right(), c_rect.bottom()),
+                        );
+                        ui.painter()
+                            .with_clip_rect(gutter_clip)
+                            .rect_filled(g_band, 0.0, spec.editor.current_line_bg);
+                    }
+
+                    if gutter_clip.is_positive() {
+                        let div_x = crate::theme::snap_line_coord(gutter_rect.right() - 0.5, 1.0, ppp);
+                        ui.painter().with_clip_rect(gutter_clip).vline(
+                            div_x,
+                            gutter_clip.y_range(),
+                            egui::Stroke::new(1.0, spec.border.gamma_multiply(0.7)),
+                        );
+
+                        let gutter_painter = ui.painter().with_clip_rect(gutter_clip);
+                        for (row_idx, meta) in row_meta.iter().enumerate().take(end_vis).skip(first_vis) {
+                            if !meta.is_first {
+                                continue;
+                            }
+                            let fg = if active_line == Some(meta.line_1based) {
+                                spec.editor.line_number_active_fg
+                            } else {
+                                spec.editor.line_number_fg
+                            };
+                            let num_galley = ui
+                                .fonts_mut(|f| f.layout_no_wrap(meta.line_1based.to_string(), gutter_font.clone(), fg));
+                            let row = &rows[row_idx];
+                            let row_top = output.galley_pos.y + row.pos.y;
+                            let y = if let (Some(text_g), Some(num_g)) = (
+                                row.glyphs.first(),
+                                num_galley.rows.first().and_then(|r| r.glyphs.first()),
+                            ) {
+                                crate::theme::snap_px(row_top + text_g.pos.y - num_g.pos.y, ppp)
+                            } else {
+                                crate::theme::snap_px(row_top + (row.size.y - num_galley.size().y) * 0.5, ppp)
+                            };
+                            let x = crate::theme::snap_px(
+                                gutter_rect.right() - gutter_pad_right - num_galley.size().x,
+                                ppp,
+                            );
+                            gutter_painter.galley(egui::pos2(x, y), num_galley, fg);
+                        }
+                    }
+                }
+
+                let trailing = hl.trailing_ws();
+                if first_vis < end_vis && !trailing.is_empty() {
+                    let min_vis_line = row_meta[first_vis].line_1based;
+                    let max_vis_line = row_meta[end_vis - 1].line_1based;
+                    let start_ti = trailing.partition_point(|e| e.line_1based < min_vis_line);
+                    let end_ti = trailing.partition_point(|e| e.line_1based <= max_vis_line);
+                    if start_ti < end_ti {
+                        let dot_galley = ui.fonts_mut(|f| {
+                            f.layout_no_wrap("\u{00B7}".into(), font_id.clone(), spec.editor.trailing_ws)
+                        });
+                        let dot_painter = ui.painter().with_clip_rect(clip.intersect(edit_rect));
+                        let vis_meta = &row_meta[first_vis..end_vis];
+                        for entry in &trailing[start_ti..end_ti] {
+                            for c in entry.char_range.clone() {
+                                let rel = vis_meta.partition_point(|m| m.start_char <= c).saturating_sub(1);
+                                let row_idx = first_vis + rel;
+                                let row_start_char = row_meta[row_idx].start_char;
+                                if c < row_start_char {
+                                    continue;
+                                }
+                                let col = c - row_start_char;
+                                if col >= rows[row_idx].glyphs.len() {
+                                    continue;
+                                }
+                                let lc = egui::epaint::text::cursor::LayoutCursor {
+                                    row: row_idx,
+                                    column: egui::epaint::text::CharIndex(col),
+                                };
+                                let c_rect = output
+                                    .galley
+                                    .pos_from_layout_cursor(&lc)
+                                    .translate(output.galley_pos.to_vec2());
+                                let adv = rows[row_idx].glyphs[col].advance_width;
+                                let dx = c_rect.min.x + (adv - dot_galley.size().x) * 0.5;
+                                let dy = c_rect.min.y + (c_rect.height() - dot_galley.size().y) * 0.5;
+                                dot_painter.galley(
+                                    egui::pos2(dx, dy),
+                                    std::sync::Arc::clone(&dot_galley),
+                                    spec.editor.trailing_ws,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
 
             laid_galley = Some(output.galley.clone());
             galley_pos_y = output.galley_pos.y;
@@ -992,6 +1267,10 @@ pub fn show_synced(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig, ap
     }
 }
 
+fn out_galley_pos(output: &egui::text_edit::TextEditOutput) -> egui::Vec2 {
+    output.galley_pos.to_vec2()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1111,6 +1390,7 @@ mod tests {
             auto_pair: true,
             auto_pair_in_code: true,
             paste_html_as_md: false,
+            show_line_numbers: false,
             base_dir: None,
         };
 
@@ -1211,6 +1491,7 @@ mod tests {
             auto_pair: true,
             auto_pair_in_code: true,
             paste_html_as_md: false,
+            show_line_numbers: false,
             base_dir: None,
         };
 
@@ -1256,6 +1537,7 @@ mod tests {
             auto_pair: true,
             auto_pair_in_code: true,
             paste_html_as_md: false,
+            show_line_numbers: false,
             base_dir: None,
         };
         let run_step = |doc: &mut Document, events: Vec<Event>| {
@@ -1376,6 +1658,7 @@ mod tests {
             auto_pair: true,
             auto_pair_in_code: true,
             paste_html_as_md: false,
+            show_line_numbers: false,
             base_dir: None,
         };
 
@@ -1438,5 +1721,146 @@ mod tests {
         run_step(&mut doc, vec![Event::Text("x".into())]);
         assert_eq!(doc.scroll_sync.leader, crate::scroll_sync::ScrollLeader::Editor);
         assert!(doc.scroll_sync.editor_dirty_sync);
+    }
+
+    #[test]
+    fn cursor_position_handles_empty_cjk_emoji_crlf_and_selection() {
+        // 空文档
+        assert_eq!(
+            compute_cursor_position("", 0, 0..0),
+            CursorPosition {
+                line: 1,
+                col: 1,
+                selected_chars: 0,
+            }
+        );
+
+        // 单行含中文与 emoji（按标量值计数）
+        let single = "a中🚀b";
+        assert_eq!(
+            compute_cursor_position(single, 3, 1..4),
+            CursorPosition {
+                line: 1,
+                col: 4,
+                selected_chars: 3,
+            }
+        );
+
+        // 多行与反向选区（主光标在选区起点）
+        let multi = "第一行\n第二🚀行\n第三行";
+        assert_eq!(
+            compute_cursor_position(multi, 4, 4..8),
+            CursorPosition {
+                line: 2,
+                col: 1,
+                selected_chars: 4,
+            }
+        );
+        assert_eq!(
+            compute_cursor_position(multi, 7, 4..7),
+            CursorPosition {
+                line: 2,
+                col: 4,
+                selected_chars: 3,
+            }
+        );
+
+        // CRLF：\r\n 算一次换行，\r 不计入列号与选区字数
+        let crlf = "ab\r\n中🚀\r\nc";
+        assert_eq!(
+            compute_cursor_position(crlf, 2, 0..0),
+            CursorPosition {
+                line: 1,
+                col: 3,
+                selected_chars: 0,
+            }
+        );
+        assert_eq!(
+            compute_cursor_position(crlf, 3, 0..0),
+            CursorPosition {
+                line: 1,
+                col: 3,
+                selected_chars: 0,
+            }
+        );
+        assert_eq!(
+            compute_cursor_position(crlf, 6, 0..9),
+            CursorPosition {
+                line: 2,
+                col: 3,
+                selected_chars: 7,
+            }
+        );
+    }
+
+    #[test]
+    fn goto_line_input_parse_and_resolve_clamping() {
+        assert_eq!(parse_goto_line_input("10"), Some((10, None)));
+        assert_eq!(parse_goto_line_input(" 10 : 5 "), Some((10, Some(5))));
+        assert_eq!(parse_goto_line_input("42：8"), Some((42, Some(8))));
+        assert_eq!(parse_goto_line_input("0"), Some((0, None)));
+        assert_eq!(parse_goto_line_input(""), None);
+        assert_eq!(parse_goto_line_input("   "), None);
+        assert_eq!(parse_goto_line_input("abc"), None);
+        assert_eq!(parse_goto_line_input("-3"), None);
+        assert_eq!(parse_goto_line_input("10:"), None);
+        assert_eq!(parse_goto_line_input(":5"), None);
+        assert_eq!(parse_goto_line_input("10:5:2"), None);
+
+        let doc = "ab\n中🚀d\nxyz";
+        assert_eq!(resolve_goto_byte_offset(doc, 0, None), 0);
+        assert_eq!(resolve_goto_byte_offset(doc, 2, Some(2)), "ab\n中".len());
+        assert_eq!(resolve_goto_byte_offset(doc, 2, Some(99)), "ab\n中🚀d".len());
+        assert_eq!(resolve_goto_byte_offset(doc, 999, None), "ab\n中🚀d\n".len());
+        assert_eq!(resolve_goto_byte_offset(doc, 999, Some(99)), doc.len());
+    }
+
+    #[test]
+    fn gutter_and_trailing_hard_break_dots_render_for_visible_lines() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, crate::theme::ThemeId::ZenHorizon);
+
+        let mut doc = Document::from_file(
+            "gutter.md".into(),
+            "第一行  \n第二行\n```rust\ncode  \n```\n末行   ".into(),
+        );
+        let cfg = EditorConfig {
+            font_size: 15.0,
+            max_content_width: 0.0,
+            auto_pair: true,
+            auto_pair_in_code: true,
+            paste_html_as_md: false,
+            show_line_numbers: true,
+            base_dir: None,
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(480.0, 400.0))),
+            focused: true,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = show(ui, &mut doc, &cfg);
+            });
+        });
+        out.textures_delta.clear();
+
+        let mut rects = Vec::new();
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            collect_rects_and_texts(&cs.shape, &mut rects, &mut texts);
+        }
+        let dot_count = texts.iter().filter(|t| t.galley.text() == "\u{00B7}").count();
+        assert_eq!(
+            dot_count, 5,
+            "2 spaces on line 1 + 3 spaces on line 6, skipping code block"
+        );
+        for n in ["1", "2", "3", "4", "5", "6"] {
+            assert!(
+                texts.iter().any(|t| t.galley.text() == n),
+                "gutter should render line number {n}"
+            );
+        }
     }
 }
