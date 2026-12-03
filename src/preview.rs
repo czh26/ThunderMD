@@ -900,35 +900,7 @@ pub fn alert_meta(k: BlockQuoteKind) -> (&'static str, &'static str) {
 }
 
 pub fn is_supported_highlight_lang(lang: &str) -> bool {
-    matches!(
-        lang.to_ascii_lowercase().as_str(),
-        "c" | "h"
-            | "hpp"
-            | "cpp"
-            | "c++"
-            | "js"
-            | "javascript"
-            | "jsx"
-            | "mjs"
-            | "ts"
-            | "typescript"
-            | "tsx"
-            | "json"
-            | "jsonc"
-            | "json5"
-            | "py"
-            | "python"
-            | "rs"
-            | "rust"
-            | "bash"
-            | "sh"
-            | "shell"
-            | "zsh"
-            | "sql"
-            | "toml"
-            | "yaml"
-            | "yml"
-    )
+    crate::code_highlight::is_supported_lang(lang)
 }
 
 fn render_code(
@@ -945,7 +917,7 @@ fn render_code(
     let font_id = FontId::monospace(code_size);
     let mut job = if is_supported_highlight_lang(lang) {
         let theme = spec.code.to_code_theme(code_size);
-        egui_extras::syntax_highlighting::highlight(ui.ctx(), ui.style(), &theme, code, lang)
+        crate::code_highlight::highlight(&theme, code, lang)
     } else {
         egui::text::LayoutJob::simple(code.to_string(), font_id.clone(), th.text, f32::INFINITY)
     };

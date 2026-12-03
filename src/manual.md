@@ -371,9 +371,9 @@ note: 若内容首尾正好紧贴反引号，在起止双反引号内侧各留�
 
 ## 带语言的围栏代码块
 id: code-fenced-lang
-keywords: 代码块, 围栏代码块, 语法高亮, code block, fence, rust, python, javascript, json, bash, sql
+keywords: 代码块, 围栏代码块, 语法高亮, code block, fence, rust, python, javascript, json, bash, sql, go, java, csharp, kotlin, swift, php, html, xml, css, powershell, dockerfile, diff, markdown
 mode: block
-note: 目前内置语法高亮支持的语言标识符包括：`c`/`cpp`/`h`/`hpp`、`js`/`jsx`/`mjs`、`ts`/`tsx`、`py`/`python`、`rs`/`rust`、`json`/`jsonc`/`json5`、`bash`/`sh`/`shell`/`zsh`、`sql`、`toml`、`yaml`/`yml`。
+note: 目前内置语法高亮支持的语言标识符包括：`c`/`cpp`/`h`/`hpp`、`js`/`jsx`/`mjs`、`ts`/`tsx`、`py`/`python`、`rs`/`rust`、`json`/`jsonc`/`json5`、`bash`/`sh`/`shell`/`zsh`、`sql`、`toml`、`yaml`/`yml`、`go`/`golang`、`java`、`cs`/`csharp`、`kt`/`kotlin`、`swift`、`php`、`html`/`xml`/`svg`、`css`/`scss`/`less`、`powershell`/`ps1`/`pwsh`、`dockerfile`/`docker`、`diff`/`patch`、`md`/`markdown`。
 用三个反引号 ``` 起止并在开头标明语言名，预览区会按语言着色并附带行号与复制按钮。
 ~~~~markdown
 ```rust

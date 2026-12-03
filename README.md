@@ -82,7 +82,7 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 ¹ ThunderMD 扩展语法，其他编辑器可能不支持。
 ² 受设置项控制：上标 / 下标默认关闭，Front Matter 预览显示默认开启。
 
-围栏代码块语法高亮支持的语言标识符：`c` / `cpp` / `h` / `hpp`、`js` / `jsx` / `mjs`、`ts` / `tsx`、`py` / `python`、`rs` / `rust`、`json` / `jsonc` / `json5`、`bash` / `sh` / `shell` / `zsh`、`sql`、`toml`、`yaml` / `yml`。
+围栏代码块语法高亮支持的语言标识符：`c` / `cpp` / `h` / `hpp`、`js` / `jsx` / `mjs`、`ts` / `tsx`、`py` / `python`、`rs` / `rust`、`json` / `jsonc` / `json5`、`bash` / `sh` / `shell` / `zsh`、`sql`、`toml`、`yaml` / `yml`、`go` / `golang`、`java`、`cs` / `csharp`、`kt` / `kotlin`、`swift`、`php`、`html` / `xml` / `svg`、`css` / `scss` / `less`、`powershell` / `ps1` / `pwsh`、`dockerfile` / `docker`、`diff` / `patch`、`md` / `markdown`。
 
 > [!TIP]
 > 按 <kbd>F1</kbd> 打开内置**语法说明书**：按分类浏览所有语法卡片，支持中英文关键词搜索、实时预览、一键复制与插入当前文档，相关卡片上还可直接切换对应设置项。

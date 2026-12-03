@@ -187,8 +187,6 @@ struct CodeScanState {
     active_lang: Option<String>,
     buf: String,
     has_mermaid: bool,
-    ctx: eframe::egui::Context,
-    style: eframe::egui::Style,
     theme: egui_extras::syntax_highlighting::CodeTheme,
 }
 
@@ -198,8 +196,6 @@ impl CodeScanState {
             active_lang: None,
             buf: String::new(),
             has_mermaid: false,
-            ctx: eframe::egui::Context::default(),
-            style: eframe::egui::Style::default(),
             theme: theme.spec().code.to_code_theme(14.0),
         }
     }
@@ -230,7 +226,7 @@ impl CodeScanState {
                     self.has_mermaid = true;
                     format!("<pre class=\"mermaid\">{}</pre>\n", html_escape(raw_code))
                 } else {
-                    render_code_html(&lang, raw_code, &self.ctx, &self.style, &self.theme)
+                    render_code_html(&lang, raw_code, &self.theme)
                 };
                 self.buf.clear();
                 Some(Event::Html(html.into()))
@@ -683,13 +679,7 @@ fn render_toc_html(headings: &[HeadingInfo]) -> String {
     out
 }
 
-fn render_code_html(
-    lang: &str,
-    code: &str,
-    ctx: &eframe::egui::Context,
-    style: &eframe::egui::Style,
-    theme: &egui_extras::syntax_highlighting::CodeTheme,
-) -> String {
+fn render_code_html(lang: &str, code: &str, theme: &egui_extras::syntax_highlighting::CodeTheme) -> String {
     let class_attr = if lang.is_empty() {
         String::new()
     } else {
@@ -698,7 +688,7 @@ fn render_code_html(
     if !is_supported_highlight_lang(lang) {
         return format!("<pre><code{class_attr}>{}</code></pre>\n", html_escape(code));
     }
-    let job = egui_extras::syntax_highlighting::highlight(ctx, style, theme, code, lang);
+    let job = crate::code_highlight::highlight(theme, code, lang);
     let mut out = format!("<pre><code{class_attr}>");
     for sec in &job.sections {
         let range = sec.byte_range.start.0..sec.byte_range.end.0;
@@ -1706,5 +1696,13 @@ fn hi() {}
             },
         );
         assert!(!plain_html.contains("mermaid"));
+    }
+
+    #[test]
+    fn export_highlights_newly_added_languages() {
+        let md = "```go\npackage main\nfunc main() {}\n```\n\n```html\n<div class=\"x\">ok</div>\n```\n";
+        let html = to_html_fragment(md, None, false, true);
+        assert!(html.contains(r#"<code class="language-go"><span style="color:"#));
+        assert!(html.contains(r#"<code class="language-html"><span style="color:"#));
     }
 }
