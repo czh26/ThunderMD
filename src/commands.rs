@@ -18,6 +18,8 @@ pub enum Command {
     ImportHtml,
     ExportHtml,
     ExportHtmlFragment,
+    ExportPdf,
+    Print,
     Quit,
     ViewEdit,
     ViewSplit,
@@ -67,6 +69,8 @@ impl Command {
         Self::ImportHtml,
         Self::ExportHtml,
         Self::ExportHtmlFragment,
+        Self::ExportPdf,
+        Self::Print,
         Self::Quit,
         Self::ViewEdit,
         Self::ViewSplit,
@@ -116,6 +120,8 @@ impl Command {
             Self::ImportHtml => "import_html",
             Self::ExportHtml => "export_html",
             Self::ExportHtmlFragment => "export_html_fragment",
+            Self::ExportPdf => "export_pdf",
+            Self::Print => "print",
             Self::Quit => "quit",
             Self::ViewEdit => "view_edit",
             Self::ViewSplit => "view_split",
@@ -170,6 +176,8 @@ impl Command {
             Self::ImportHtml => "导入 HTML…",
             Self::ExportHtml => "导出 HTML…",
             Self::ExportHtmlFragment => "导出 HTML 片段…",
+            Self::ExportPdf => "导出 PDF…",
+            Self::Print => "打印…",
             Self::Quit => "退出",
             Self::ViewEdit => "编辑视图",
             Self::ViewSplit => "分屏视图",
@@ -220,6 +228,8 @@ impl Command {
             | Self::ImportHtml
             | Self::ExportHtml
             | Self::ExportHtmlFragment
+            | Self::ExportPdf
+            | Self::Print
             | Self::Quit => "文件与标签",
             Self::Find
             | Self::Replace
@@ -260,7 +270,12 @@ impl Command {
             Self::OpenFolder => ctrl_shift(Key::O),
             Self::Save => ctrl(Key::S),
             Self::SaveAs => ctrl_shift(Key::S),
-            Self::ImportHtml | Self::ExportHtml | Self::ExportHtmlFragment | Self::CopyAsMarkdown => None,
+            Self::ImportHtml
+            | Self::ExportHtml
+            | Self::ExportHtmlFragment
+            | Self::ExportPdf
+            | Self::Print
+            | Self::CopyAsMarkdown => None,
             Self::Quit => ctrl(Key::Q),
             Self::ViewEdit => ctrl(Key::Num1),
             Self::ViewSplit => ctrl(Key::Num2),
@@ -297,6 +312,8 @@ impl Command {
                 | Self::SaveAs
                 | Self::ExportHtml
                 | Self::ExportHtmlFragment
+                | Self::ExportPdf
+                | Self::Print
                 | Self::ViewEdit
                 | Self::ViewSplit
                 | Self::ViewPreview

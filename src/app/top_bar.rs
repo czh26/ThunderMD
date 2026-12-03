@@ -218,11 +218,21 @@ impl MdApp {
                     }
                 }
                 ui.separator();
-                for cmd in [Command::ImportHtml, Command::ExportHtml, Command::ExportHtmlFragment] {
+                for cmd in [
+                    Command::ImportHtml,
+                    Command::ExportHtml,
+                    Command::ExportHtmlFragment,
+                    Command::ExportPdf,
+                ] {
                     if self.menu_btn(ui, cmd) {
                         pending_cmd = Some(cmd);
                         ui.close();
                     }
+                }
+                ui.separator();
+                if self.menu_btn(ui, Command::Print) {
+                    pending_cmd = Some(Command::Print);
+                    ui.close();
                 }
                 ui.separator();
                 if self.menu_btn(ui, Command::Quit) {

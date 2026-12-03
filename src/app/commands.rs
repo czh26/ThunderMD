@@ -391,6 +391,12 @@ impl MdApp {
             Command::ExportHtmlFragment => {
                 self.start_export_dialog(ctx, false);
             }
+            Command::ExportPdf => {
+                self.start_export_pdf(ctx);
+            }
+            Command::Print => {
+                self.print_current_doc();
+            }
             Command::OpenShortcuts => {
                 self.shortcuts_ui.open = true;
             }

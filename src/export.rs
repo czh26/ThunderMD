@@ -881,6 +881,18 @@ fn wrap_full_document(title: &str, body: &str, theme: ThemeId) -> String {
     let alert_important = css_hex(css.alerts.important);
     let alert_warning = css_hex(css.alerts.warning);
     let alert_caution = css_hex(css.alerts.caution);
+    let light_css = &ThemeId::ZenHorizon.spec().export_css;
+    let print_bg = css_hex(light_css.bg);
+    let print_fg = css_hex(light_css.fg);
+    let print_heading = css_hex(light_css.heading);
+    let print_muted = css_hex(light_css.muted);
+    let print_border = css_hex(light_css.border);
+    let print_panel = css_hex(light_css.panel);
+    let print_code_bg = css_hex(light_css.code_bg);
+    let print_link = css_hex(light_css.link);
+    let print_mark_bg = css_hex(light_css.mark_bg);
+    let print_mark_fg = css_hex(light_css.mark_fg);
+    let print_callout_bg = css_hex(light_css.callout_bg);
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -918,6 +930,23 @@ fn wrap_full_document(title: &str, body: &str, theme: ThemeId) -> String {
   .alert-important {{ border-left-color: {alert_important}; }}
   .alert-warning {{ border-left-color: {alert_warning}; }}
   .alert-caution {{ border-left-color: {alert_caution}; }}
+  @media print {{
+    :root {{ color-scheme: light; }}
+    body {{ background: {print_bg} !important; color: {print_fg} !important; padding: 0; }}
+    .markdown-body {{ max-width: none; }}
+    h1, h2, h3, h4, h5, h6 {{ color: {print_heading} !important; break-after: avoid; page-break-after: avoid; }}
+    h1, h2 {{ border-bottom-color: {print_border} !important; }}
+    a {{ color: {print_link} !important; }}
+    code {{ background: {print_code_bg} !important; color: {print_fg} !important; }}
+    pre {{ background: {print_code_bg} !important; border-color: {print_border} !important; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }}
+    pre code {{ background: transparent !important; white-space: pre-wrap; overflow-wrap: anywhere; }}
+    blockquote {{ border-left-color: {print_border} !important; color: {print_muted} !important; }}
+    mark {{ background: {print_mark_bg} !important; color: {print_mark_fg} !important; }}
+    kbd, th, details, nav.toc {{ background: {print_panel} !important; border-color: {print_border} !important; color: {print_fg} !important; }}
+    td {{ border-color: {print_border} !important; }}
+    .alert {{ background: {print_callout_bg} !important; color: {print_fg} !important; }}
+    tr, img {{ break-inside: avoid; page-break-inside: avoid; }}
+  }}
 </style>
 </head>
 <body>
@@ -1414,6 +1443,23 @@ fn hi() {}
             "  .alert-important { border-left-color: #7c3aed; }\n",
             "  .alert-warning { border-left-color: #d97706; }\n",
             "  .alert-caution { border-left-color: #dc2626; }\n",
+            "  @media print {\n",
+            "    :root { color-scheme: light; }\n",
+            "    body { background: #faf9f5 !important; color: #1c1917 !important; padding: 0; }\n",
+            "    .markdown-body { max-width: none; }\n",
+            "    h1, h2, h3, h4, h5, h6 { color: #110f0e !important; break-after: avoid; page-break-after: avoid; }\n",
+            "    h1, h2 { border-bottom-color: #e5e0d5 !important; }\n",
+            "    a { color: #ea580c !important; }\n",
+            "    code { background: #f2efe7 !important; color: #1c1917 !important; }\n",
+            "    pre { background: #f2efe7 !important; border-color: #e5e0d5 !important; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }\n",
+            "    pre code { background: transparent !important; white-space: pre-wrap; overflow-wrap: anywhere; }\n",
+            "    blockquote { border-left-color: #e5e0d5 !important; color: #78716c !important; }\n",
+            "    mark { background: #fef08a !important; color: #1c1917 !important; }\n",
+            "    kbd, th, details, nav.toc { background: #ffffff !important; border-color: #e5e0d5 !important; color: #1c1917 !important; }\n",
+            "    td { border-color: #e5e0d5 !important; }\n",
+            "    .alert { background: #f2efe7 !important; color: #1c1917 !important; }\n",
+            "    tr, img { break-inside: avoid; page-break-inside: avoid; }\n",
+            "  }\n",
             "</style>\n",
             "</head>\n",
             "<body>\n",
@@ -1480,5 +1526,30 @@ fn hi() {}
         assert!(html_fallback.ends_with(
             "<nav class=\"toc\">\n<ul>\n<li style=\"margin-left:0em\"><a href=\"#二级标题\">二级标题</a></li>\n</ul>\n</nav>\n<h2 id=\"二级标题\">二级标题</h2>\n<p>普通段落。</p>\n\n</article>\n</body>\n</html>\n"
         ));
+    }
+
+    #[test]
+    fn full_export_includes_media_print_rules_and_forces_light_print_palette() {
+        let html = export_markdown(
+            "# 标题\n\n```rust\nlet long_line = 1;\n```\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::CarbonGold,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                fallback_title: "打印测试".into(),
+            },
+        );
+        let (_, print_css) = html.split_once("@media print").expect("应包含 @media print 规则");
+        assert!(print_css.contains("color-scheme: light"));
+        assert!(print_css.contains("#faf9f5"));
+        assert!(print_css.contains("#1c1917"));
+        assert!(print_css.contains("white-space: pre-wrap"));
+        assert!(print_css.contains("overflow-wrap: anywhere"));
+        assert!(print_css.contains("break-after: avoid"));
+        assert!(print_css.contains("page-break-after: avoid"));
+        assert!(print_css.contains("break-inside: avoid"));
     }
 }

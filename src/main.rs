@@ -24,6 +24,7 @@ mod keymap;
 mod manual;
 mod markdown;
 mod media;
+mod pdf_export;
 mod preview;
 mod settings;
 mod shortcuts_ui;
