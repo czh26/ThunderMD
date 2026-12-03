@@ -665,6 +665,7 @@ pub struct ManualViewCfg<'a> {
     pub para_spacing: f32,
     pub sup_sub: bool,
     pub front_matter: bool,
+    pub math: bool,
     pub code_line_numbers: bool,
     pub max_content_width: f32,
     pub allow_esc_clear: bool,
@@ -1100,6 +1101,7 @@ impl ManualState {
             cfg.para_spacing.to_bits(),
             cfg.sup_sub,
             cfg.front_matter,
+            cfg.math,
         ));
 
         let cache = &mut self.caches[idx];
@@ -1119,6 +1121,7 @@ impl ManualState {
                 &ParseOptions {
                     sup_sub: cfg.sup_sub,
                     front_matter: cfg.front_matter,
+                    math: cfg.math,
                 },
             );
             cache.preview_doc = Some((Arc::new(parsed), th));
@@ -1425,6 +1428,7 @@ fn hash_layout_key(query: &str, theme_id: ThemeId, cfg: &ManualViewCfg<'_>) -> u
         cfg.para_spacing.to_bits(),
         cfg.sup_sub,
         cfg.front_matter,
+        cfg.math,
         cfg.code_line_numbers,
         cfg.max_content_width.to_bits(),
     ))
@@ -1458,6 +1462,7 @@ mod tests {
                 let opts = ParseOptions {
                     sup_sub,
                     front_matter: true,
+                    math: true,
                 };
                 for entry in &data.entries {
                     let doc = markdown::parse(&entry.code, &th, &opts);
@@ -1559,6 +1564,7 @@ mod tests {
                 para_spacing: 0.75,
                 sup_sub: false,
                 front_matter: true,
+                math: true,
                 code_line_numbers: true,
                 max_content_width: 0.0,
                 allow_esc_clear: true,

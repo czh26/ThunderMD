@@ -219,6 +219,7 @@ impl MdApp {
             para_spacing: self.settings.paragraph_spacing,
             sup_sub: self.settings.sup_sub,
             front_matter: self.settings.front_matter,
+            math: self.settings.math,
             code_line_numbers: self.settings.code_line_numbers,
             max_content_width: self.settings.max_content_width,
             allow_esc_clear: !has_modal,

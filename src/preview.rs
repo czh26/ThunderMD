@@ -103,6 +103,10 @@ fn hash_inline(inl: &Inline, h: &mut DefaultHasher) {
                 2u8.hash(h);
                 hash_media_card(card, h);
             }
+            Chunk::DisplayMath(expr) => {
+                3u8.hash(h);
+                expr.hash(h);
+            }
         }
     }
 }
@@ -235,6 +239,10 @@ fn hash_block_inner(block: &Block, doc: &Doc, h: &mut DefaultHasher) {
         Block::Media(card) => {
             11u8.hash(h);
             hash_media_card(card, h);
+        }
+        Block::DisplayMath(expr) => {
+            12u8.hash(h);
+            expr.hash(h);
         }
     }
 }
@@ -712,7 +720,42 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
         Block::Media(card) => {
             media::render_card_opts(ui, card, th, rcx.base_dir, rcx.allow_local_open);
         }
+        Block::DisplayMath(expr) => {
+            render_math_block(ui, expr, th);
+        }
     }
+}
+
+fn render_math_block(ui: &mut egui::Ui, expr: &str, th: &Theme) -> Rect {
+    let math_size = th.size * 1.12;
+    let line_h = th.size * 1.55;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        expr.trim(),
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::new(math_size, egui::FontFamily::Name("math".into())),
+            color: th.math_fg,
+            italics: true,
+            line_height: Some(line_h),
+            ..Default::default()
+        },
+    );
+    job.halign = Align::Center;
+    egui::Frame::new()
+        .fill(th.math_block_bg)
+        .stroke(Stroke::new(1.0, th.math_block_border))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            job.wrap.max_width = ui.available_width();
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Label::new(job).selectable(true));
+            });
+        })
+        .response
+        .rect
 }
 
 fn render_details(ui: &mut egui::Ui, id: usize, summary: &str, default_open: bool, blocks: &[Block], rcx: &mut Rcx) {
@@ -1234,6 +1277,7 @@ fn render_inline(ui: &mut egui::Ui, inl: &Inline, rcx: &mut Rcx) -> Rect {
                 let bottom = ui.cursor().top();
                 Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom.max(top + 1.0))
             }
+            Chunk::DisplayMath(expr) => render_math_block(ui, expr, rcx.th),
         };
         rect = rect.union(r);
     }
@@ -1262,6 +1306,18 @@ fn measure_cell_width(ui: &egui::Ui, cell: &Inline, max_cell: f32, rcx: &Rcx) ->
                 }
             }
             Chunk::Media(_) => max_cell.min(260.0),
+            Chunk::DisplayMath(expr) => {
+                let mut job = egui::text::LayoutJob::simple(
+                    expr.trim().to_string(),
+                    FontId::new(rcx.th.size * 1.12, egui::FontFamily::Name("math".into())),
+                    rcx.th.math_fg,
+                    max_cell,
+                );
+                for s in &mut job.sections {
+                    s.format.italics = true;
+                }
+                ui.fonts_mut(|f| f.layout_job(job)).size().x + 32.0
+            }
         };
         w = w.max(cw.min(max_cell));
     }
@@ -1301,6 +1357,9 @@ fn render_table_cell(ui: &mut egui::Ui, cell: &Inline, col_w: f32, rcx: &mut Rcx
             }
             Chunk::Media(card) => {
                 media::render_card_opts(ui, card, rcx.th, rcx.base_dir, rcx.allow_local_open);
+            }
+            Chunk::DisplayMath(expr) => {
+                render_math_block(ui, expr, rcx.th);
             }
         }
     }
@@ -1551,6 +1610,7 @@ mod tests {
         let opts = ParseOptions {
             sup_sub: false,
             front_matter: false,
+            math: true,
         };
         let parsed1 = markdown::parse(&body, &th, &opts);
         let mut edited = body;
@@ -1611,6 +1671,7 @@ mod tests {
         let opts = ParseOptions {
             sup_sub: false,
             front_matter: false,
+            math: true,
         };
         let parsed1 = markdown::parse(base, &th, &opts);
         let edited = format!("{base}p");
@@ -1722,6 +1783,7 @@ mod tests {
         let opts = ParseOptions {
             sup_sub: false,
             front_matter: false,
+            math: true,
         };
         let parsed1 = markdown::parse(&body, &th, &opts);
         let edited = body.replacen("首段正文", "首段正文已改", 1);
@@ -1801,6 +1863,7 @@ mod tests {
         let opts = ParseOptions {
             sup_sub: false,
             front_matter: false,
+            math: true,
         };
         let parsed = markdown::parse(md, &th, &opts);
         let mut preview = PreviewState::default();
@@ -1893,6 +1956,7 @@ TABLE_AFTER_PARAGRAPH
         let opts = ParseOptions {
             sup_sub: false,
             front_matter: false,
+            math: true,
         };
         let doc = markdown::parse(md, &th, &opts);
         assert_eq!(doc.blocks.len(), 2);
@@ -2028,5 +2092,65 @@ TABLE_AFTER_PARAGRAPH
             "cached height ({cached_table_h}) must cover table border height ({})",
             table_border.rect.height()
         );
+    }
+
+    #[test]
+    fn math_inline_and_display_render_distinct_from_code_across_all_themes() {
+        let md = "行内 $x^2 + y^2$ 与 `code` 以及 $5 和 $10。\n\n$$\nE = mc^2\n$$\n\n```rust\nlet k = 1;\n```\n";
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        for theme_id in ThemeId::ALL {
+            crate::theme::apply(&ctx, theme_id);
+            let th = Theme::from_theme(theme_id, 16.0, 1.6, 0.75);
+            let opts = ParseOptions {
+                sup_sub: false,
+                front_matter: false,
+                math: true,
+            };
+            let doc = markdown::parse(md, &th, &opts);
+            let mut preview = PreviewState::default();
+            let preview_opts = PreviewOptions {
+                base_dir: None,
+                code_line_numbers: true,
+                max_content_width: 0.0,
+                allow_local_open: true,
+                pending_images: None,
+            };
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(520.0, 500.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = preview.ui(ui, 300 + theme_id.index() as u64, &doc, &th, 1, preview_opts);
+                });
+            });
+            out.textures_delta.clear();
+
+            let mut rects = Vec::new();
+            let mut texts = Vec::new();
+            for cs in &out.shapes {
+                collect_clipped_rects_and_texts(&cs.shape, cs.clip_rect, &mut rects, &mut texts);
+            }
+
+            assert!(
+                texts.iter().any(|t| t.galley.text().contains("$5 和 $10")),
+                "{theme_id:?}: price text should remain intact"
+            );
+            let display_text = texts
+                .iter()
+                .find(|t| t.galley.text().trim() == "E = mc^2")
+                .expect("display math text should render");
+            let has_math_card = rects
+                .iter()
+                .any(|(_, r)| r.fill == th.math_block_bg && r.rect.contains(display_text.pos + vec2(4.0, 4.0)));
+            assert!(
+                has_math_card,
+                "{theme_id:?}: display math should render inside themed math_block_bg card"
+            );
+            let has_code_card = rects.iter().any(|(_, r)| r.fill == th.code_bg);
+            assert!(has_code_card, "{theme_id:?}: code block should render with code_bg");
+            assert_ne!(th.math_block_bg, th.code_bg);
+        }
     }
 }

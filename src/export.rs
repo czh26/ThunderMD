@@ -3,6 +3,7 @@
 use crate::html_inline::detect_media_kind;
 use crate::markdown;
 use crate::preview::{alert_meta, is_supported_highlight_lang, resolve_path};
+use crate::settings::ExportMathMode;
 use crate::textproc::{self, Segment, html_escape};
 use crate::theme::ThemeId;
 use eframe::egui::Color32;
@@ -18,6 +19,8 @@ pub struct ExportOptions {
     pub sanitize_raw_html: bool,
     pub base_dir: Option<PathBuf>,
     pub sup_sub: bool,
+    pub math: bool,
+    pub math_mode: ExportMathMode,
     pub fallback_title: String,
 }
 
@@ -74,7 +77,7 @@ pub fn format_export_warning(
     }
 }
 
-pub fn to_html_fragment(md: &str, base_dir: Option<&Path>, sup_sub: bool) -> String {
+pub fn to_html_fragment(md: &str, base_dir: Option<&Path>, sup_sub: bool, math: bool) -> String {
     export_markdown(
         md,
         &ExportOptions {
@@ -84,6 +87,8 @@ pub fn to_html_fragment(md: &str, base_dir: Option<&Path>, sup_sub: bool) -> Str
             sanitize_raw_html: false,
             base_dir: base_dir.map(Path::to_path_buf),
             sup_sub,
+            math,
+            math_mode: ExportMathMode::RawSource,
             fallback_title: "ThunderMD 导出".into(),
         },
     )
@@ -94,7 +99,7 @@ pub fn export_markdown(md: &str, opts: &ExportOptions) -> String {
 }
 
 pub fn export_markdown_with_report(md: &str, opts: &ExportOptions) -> ExportReport {
-    let p_opts = markdown::parser_options(opts.sup_sub);
+    let p_opts = markdown::parser_options(opts.sup_sub, opts.math);
     let toc = TocBuilder::prescan(md, p_opts);
     let mut translator = ExportEventTranslator::new(opts, toc);
 
@@ -102,7 +107,7 @@ pub fn export_markdown_with_report(md: &str, opts: &ExportOptions) -> ExportRepo
         translator.process_event(ev);
     }
 
-    let (doc_title, out_events, failed_images) = translator.finish();
+    let (doc_title, out_events, failed_images, has_math) = translator.finish();
 
     let mut body = String::new();
     pulldown_cmark::html::push_html(&mut body, out_events.into_iter());
@@ -116,7 +121,7 @@ pub fn export_markdown_with_report(md: &str, opts: &ExportOptions) -> ExportRepo
     };
 
     let html = if opts.full_document {
-        wrap_full_document(&doc_title, &body, opts.theme)
+        wrap_full_document(&doc_title, &body, opts.theme, has_math, opts.math_mode)
     } else {
         body
     };
@@ -267,6 +272,13 @@ impl ParagraphBuffer {
             self.capturing = false;
             if TocBuilder::is_toc_placeholder(&self.plain) {
                 out.push(Event::Html(toc.render_toc_html().into()));
+            } else if self.events.len() == 1
+                && let Event::InlineHtml(s) = &self.events[0]
+                && s.starts_with("<div class=\"math display\">")
+            {
+                let html = format!("{s}\n");
+                self.events.clear();
+                out.push(Event::Html(html.into()));
             } else {
                 out.push(Event::Start(Tag::Paragraph));
                 emit_with_marks(std::mem::take(&mut self.events), out);
@@ -293,6 +305,7 @@ struct ExportEventTranslator<'a> {
     para: ParagraphBuffer,
     out_events: Vec<Event<'static>>,
     failed_images: Vec<String>,
+    has_math: bool,
     in_meta: bool,
     in_image: bool,
     in_media_image: bool,
@@ -309,6 +322,7 @@ impl<'a> ExportEventTranslator<'a> {
             para: ParagraphBuffer::default(),
             out_events: Vec::new(),
             failed_images: Vec::new(),
+            has_math: false,
             in_meta: false,
             in_image: false,
             in_media_image: false,
@@ -404,6 +418,19 @@ impl<'a> ExportEventTranslator<'a> {
             Event::Text(t) => {
                 self.handle_text(t);
             }
+            Event::InlineMath(t) => {
+                self.has_math = true;
+                self.para.push_plain(&t);
+                let h = format!(r#"<span class="math inline">\({}\)</span>"#, html_escape(&t));
+                self.para.push(Event::InlineHtml(h.into()), &mut self.out_events);
+            }
+            Event::DisplayMath(t) => {
+                self.has_math = true;
+                let trimmed = t.trim();
+                self.para.push_plain(trimmed);
+                let h = format!(r#"<div class="math display">\[{}\]</div>"#, html_escape(trimmed));
+                self.para.push(Event::InlineHtml(h.into()), &mut self.out_events);
+            }
             Event::Html(h) => {
                 let fixed = normalize_media_html(&h, self.opts, &mut self.failed_images);
                 self.para.push(Event::Html(fixed.into()), &mut self.out_events);
@@ -492,10 +519,10 @@ impl<'a> ExportEventTranslator<'a> {
         }
     }
 
-    fn finish(mut self) -> (String, Vec<Event<'static>>, Vec<String>) {
+    fn finish(mut self) -> (String, Vec<Event<'static>>, Vec<String>, bool) {
         self.para.flush_remaining(&mut self.out_events);
         let doc_title = self.toc.doc_title(&self.opts.fallback_title);
-        (doc_title, self.out_events, self.failed_images)
+        (doc_title, self.out_events, self.failed_images, self.has_math)
     }
 }
 
@@ -527,7 +554,9 @@ fn prescan_doc(md: &str, opts: Options) -> (Vec<HeadingInfo>, Option<String>, Op
         }
         if let Some((lv, explicit_id)) = heading_lvl.as_ref() {
             match ev {
-                Event::Text(t) | Event::Code(t) => h_buf.push_str(&t),
+                Event::Text(t) | Event::Code(t) | Event::InlineMath(t) | Event::DisplayMath(t) => {
+                    h_buf.push_str(&t);
+                }
                 Event::SoftBreak | Event::HardBreak => h_buf.push(' '),
                 Event::End(TagEnd::Heading(_)) => {
                     let clean_text = expand_emojis_in_plain(h_buf.trim());
@@ -863,7 +892,9 @@ fn css_hex(c: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
 }
 
-fn wrap_full_document(title: &str, body: &str, theme: ThemeId) -> String {
+const KATEX_VERSION: &str = "0.16.11";
+
+fn wrap_full_document(title: &str, body: &str, theme: ThemeId, has_math: bool, math_mode: ExportMathMode) -> String {
     let css = &theme.spec().export_css;
     let bg = css_hex(css.bg);
     let fg = css_hex(css.fg);
@@ -881,6 +912,26 @@ fn wrap_full_document(title: &str, body: &str, theme: ThemeId) -> String {
     let alert_important = css_hex(css.alerts.important);
     let alert_warning = css_hex(css.alerts.warning);
     let alert_caution = css_hex(css.alerts.caution);
+    let math_css = if has_math {
+        "\n  .math.display { text-align: center; margin: 1em 0; overflow-x: auto; }"
+    } else {
+        ""
+    };
+    let inject_katex = has_math && math_mode == ExportMathMode::KatexCdn;
+    let math_head = if inject_katex {
+        format!(
+            "<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/katex@{KATEX_VERSION}/dist/katex.min.css\">\n"
+        )
+    } else {
+        String::new()
+    };
+    let math_scripts = if inject_katex {
+        format!(
+            "<script defer src=\"https://cdn.jsdelivr.net/npm/katex@{KATEX_VERSION}/dist/katex.min.js\"></script>\n<script defer src=\"https://cdn.jsdelivr.net/npm/katex@{KATEX_VERSION}/dist/contrib/auto-render.min.js\" onload=\"renderMathInElement(document.body,{{delimiters:[{{left:'\\\\[',right:'\\\\]',display:true}},{{left:'\\\\(',right:'\\\\)',display:false}}],throwOnError:false}});\"></script>\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="zh-CN">
@@ -888,7 +939,7 @@ fn wrap_full_document(title: &str, body: &str, theme: ThemeId) -> String {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{}</title>
-<style>
+{math_head}<style>
   :root {{ color-scheme: {}; }}
   body {{ margin: 0; padding: 32px 20px 64px; background: {bg}; color: {fg}; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif; line-height: 1.7; }}
   .markdown-body {{ max-width: 860px; margin: 0 auto; }}
@@ -917,14 +968,14 @@ fn wrap_full_document(title: &str, body: &str, theme: ThemeId) -> String {
   .alert-tip {{ border-left-color: {alert_tip}; }}
   .alert-important {{ border-left-color: {alert_important}; }}
   .alert-warning {{ border-left-color: {alert_warning}; }}
-  .alert-caution {{ border-left-color: {alert_caution}; }}
+  .alert-caution {{ border-left-color: {alert_caution}; }}{math_css}
 </style>
 </head>
 <body>
 <article class="markdown-body">
 {body}
 </article>
-</body>
+{math_scripts}</body>
 </html>
 "#,
         html_escape(title),
@@ -958,6 +1009,8 @@ mod tests {
                 sanitize_raw_html: false,
                 base_dir: None,
                 sup_sub: true,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
                 fallback_title: "默认标题".into(),
             },
         );
@@ -1053,7 +1106,7 @@ mod tests {
 fn demo() {}
 ```
 ";
-        let html = to_html_fragment(src, None, false);
+        let html = to_html_fragment(src, None, false, true);
         let back_md = convert::html_to_markdown(&html);
         assert_eq!(event_skeleton(src), event_skeleton(&back_md));
     }
@@ -1070,6 +1123,8 @@ fn demo() {}
                 sanitize_raw_html: false,
                 base_dir: None,
                 sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
                 fallback_title: "默认标题".into(),
             },
         );
@@ -1086,7 +1141,7 @@ fn demo() {}
             "TOC 应链接到 #my-id：\n{html}"
         );
 
-        let frag = to_html_fragment("# 标题 {#my-id}", None, false);
+        let frag = to_html_fragment("# 标题 {#my-id}", None, false, true);
         assert!(frag.contains("<h1 id=\"my-id\">标题</h1>"));
         assert!(!frag.contains("{#my-id}"));
     }
@@ -1116,6 +1171,8 @@ fn demo() {}
                 sanitize_raw_html: false,
                 base_dir: Some(dir.clone()),
                 sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
                 fallback_title: "导出测试".into(),
             },
         );
@@ -1177,6 +1234,8 @@ let html = \"<script>not_executed</script>\";
                 sanitize_raw_html: false,
                 base_dir: None,
                 sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
                 fallback_title: "默认导出".into(),
             },
         );
@@ -1195,6 +1254,8 @@ let html = \"<script>not_executed</script>\";
                 sanitize_raw_html: true,
                 base_dir: None,
                 sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
                 fallback_title: "安全导出".into(),
             },
         );
@@ -1260,6 +1321,8 @@ fn main() {
                 sanitize_raw_html: true,
                 base_dir: None,
                 sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
                 fallback_title: "正常文档".into(),
             },
         );
@@ -1340,6 +1403,8 @@ plain & <tag>
                 sanitize_raw_html: false,
                 base_dir: None,
                 sup_sub: true,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
                 fallback_title: "回退标题".into(),
             },
         );
@@ -1374,6 +1439,8 @@ fn hi() {}
                 sanitize_raw_html: false,
                 base_dir: None,
                 sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
                 fallback_title: "默认标题".into(),
             },
         );
@@ -1456,6 +1523,8 @@ fn hi() {}
                 sanitize_raw_html: false,
                 base_dir: None,
                 sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
                 fallback_title: "兜底标题".into(),
             },
         );
@@ -1469,6 +1538,8 @@ fn hi() {}
                 sanitize_raw_html: false,
                 base_dir: None,
                 sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
                 fallback_title: "兜底标题".into(),
             },
         );
@@ -1480,5 +1551,73 @@ fn hi() {}
         assert!(html_fallback.ends_with(
             "<nav class=\"toc\">\n<ul>\n<li style=\"margin-left:0em\"><a href=\"#二级标题\">二级标题</a></li>\n</ul>\n</nav>\n<h2 id=\"二级标题\">二级标题</h2>\n<p>普通段落。</p>\n\n</article>\n</body>\n</html>\n"
         ));
+    }
+
+    #[test]
+    fn export_math_outputs_escaped_tags_and_injects_katex_only_when_needed() {
+        let md_with_math = "行内 $x < y & z$ 与价格 $5 和 $10。\n\n$$\n\\frac{a}{b} > 0\n$$\n";
+        let md_without_math = "只有价格 $5 和 $10，没有公式。\n";
+
+        // 1. 有公式 + KatexCdn：输出转义公式标签，并注入固定版本 KaTeX CSS/JS/auto-render
+        let katex_html = export_markdown(
+            md_with_math,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
+                fallback_title: "数学测试".into(),
+            },
+        );
+        assert!(katex_html.contains(r#"<span class="math inline">\(x &lt; y &amp; z\)</span>"#));
+        assert!(katex_html.contains(r#"<div class="math display">\[\frac{a}{b} &gt; 0\]</div>"#));
+        assert!(katex_html.contains("价格 $5 和 $10"));
+        assert!(katex_html.contains(&format!("katex@{KATEX_VERSION}/dist/katex.min.css")));
+        assert!(katex_html.contains(&format!("katex@{KATEX_VERSION}/dist/katex.min.js")));
+        assert!(katex_html.contains(&format!("katex@{KATEX_VERSION}/dist/contrib/auto-render.min.js")));
+
+        // 2. 有公式 + RawSource：保留转义公式标签，不注入任何 KaTeX 脚本/样式
+        let raw_html = export_markdown(
+            md_with_math,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::RawSource,
+                fallback_title: "数学测试".into(),
+            },
+        );
+        assert!(raw_html.contains(r#"<span class="math inline">\(x &lt; y &amp; z\)</span>"#));
+        assert!(raw_html.contains(r#"<div class="math display">\[\frac{a}{b} &gt; 0\]</div>"#));
+        assert!(!raw_html.contains("katex.min.css"));
+        assert!(!raw_html.contains("katex.min.js"));
+        assert!(!raw_html.contains("auto-render.min.js"));
+
+        // 3. 文档中无公式（哪怕开启 KatexCdn 且含价格 $5 和 $10）：不注入 KaTeX
+        let no_math_html = export_markdown(
+            md_without_math,
+            &ExportOptions {
+                full_document: true,
+                theme: ThemeId::ZenHorizon,
+                embed_images_base64: false,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                math: true,
+                math_mode: ExportMathMode::KatexCdn,
+                fallback_title: "无公式".into(),
+            },
+        );
+        assert!(no_math_html.contains("价格 $5 和 $10"));
+        assert!(!no_math_html.contains("katex"));
+        assert!(!no_math_html.contains("math inline"));
     }
 }

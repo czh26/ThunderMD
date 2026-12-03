@@ -89,6 +89,7 @@ impl ParseCache {
             cfg.para_spacing.to_bits(),
             cfg.opts.sup_sub,
             cfg.opts.front_matter,
+            cfg.opts.math,
         )
             .hash(&mut h);
         let key = h.finish();

@@ -317,6 +317,16 @@ impl MdApp {
                                 );
                                 dialog::setting_toggle_row(
                                     ui,
+                                    "toggle_math",
+                                    "数学公式 $…$",
+                                    &mut self.settings.math,
+                                    true,
+                                    0,
+                                    Some("支持行内 $...$ 与块级 $$...$$ 数学公式"),
+                                    |_| {},
+                                );
+                                dialog::setting_toggle_row(
+                                    ui,
                                     "toggle_front_matter",
                                     "预览中显示 YAML Front Matter",
                                     &mut self.settings.front_matter,

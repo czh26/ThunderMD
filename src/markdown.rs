@@ -35,6 +35,10 @@ pub struct Theme {
     pub code: Color32,
     pub code_bg: Color32,
     pub code_border: Color32,
+    pub math_fg: Color32,
+    pub math_bg: Color32,
+    pub math_block_bg: Color32,
+    pub math_block_border: Color32,
     pub callout_bg: Color32,
     pub mark_bg: Color32,
     pub mark_fg: Color32,
@@ -67,6 +71,10 @@ impl Theme {
             code: p.code,
             code_bg: p.code_bg,
             code_border: p.code_border,
+            math_fg: p.math_fg,
+            math_bg: p.math_bg,
+            math_block_bg: p.math_block_bg,
+            math_block_border: p.math_block_border,
             callout_bg: p.callout_bg,
             mark_bg: p.mark_bg,
             mark_fg: p.mark_fg,
@@ -118,6 +126,7 @@ pub enum Chunk {
         link: Option<Target>,
     },
     Media(MediaCard),
+    DisplayMath(String),
 }
 
 pub struct Inline {
@@ -171,6 +180,7 @@ pub enum Block {
         blocks: Vec<Block>,
     },
     Media(MediaCard),
+    DisplayMath(String),
 }
 
 #[derive(Clone)]
@@ -197,9 +207,10 @@ pub struct Doc {
 pub struct ParseOptions {
     pub sup_sub: bool,
     pub front_matter: bool,
+    pub math: bool,
 }
 
-pub fn parser_options(sup_sub: bool) -> Options {
+pub fn parser_options(sup_sub: bool, math: bool) -> Options {
     let mut o = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
@@ -211,11 +222,14 @@ pub fn parser_options(sup_sub: bool) -> Options {
     if sup_sub {
         o |= Options::ENABLE_SUPERSCRIPT | Options::ENABLE_SUBSCRIPT;
     }
+    if math {
+        o |= Options::ENABLE_MATH;
+    }
     o
 }
 
 pub fn parse(text: &str, th: &Theme, opts: &ParseOptions) -> Doc {
-    let o = parser_options(opts.sup_sub);
+    let o = parser_options(opts.sup_sub, opts.math);
     let mut p = DocParser::new(th, opts.front_matter, opts.sup_sub);
     for (ev, range) in Parser::new_ext(text, o).into_offset_iter() {
         p.event(ev, range, text);
@@ -277,6 +291,7 @@ struct Style {
     sup: bool,
     sub: bool,
     code: bool,
+    math: bool,
     kbd: bool,
     color: Option<Color32>,
     bg: Option<Color32>,
@@ -294,6 +309,7 @@ impl Default for Style {
             sup: false,
             sub: false,
             code: false,
+            math: false,
             kbd: false,
             color: None,
             bg: None,
@@ -319,6 +335,7 @@ enum Atom {
         link: Option<Target>,
     },
     Media(MediaCard),
+    DisplayMath(String),
 }
 
 #[derive(Clone, Copy)]
@@ -488,6 +505,29 @@ impl InlineBuilder {
             ..self.style
         };
         self.push_raw(s, st, self.link.clone());
+    }
+
+    fn inline_math(&mut self, s: &str) {
+        if let Some((_, alt, _, _)) = &mut self.image {
+            alt.push_str(s);
+            return;
+        }
+        self.flush();
+        let st = Style {
+            math: true,
+            ..self.style
+        };
+        self.push_raw(s, st, self.link.clone());
+    }
+
+    fn display_math(&mut self, s: &str) {
+        if let Some((_, alt, _, _)) = &mut self.image {
+            alt.push_str(s);
+            return;
+        }
+        self.flush();
+        self.plain.push_str(s);
+        self.atoms.push(Atom::DisplayMath(s.to_string()));
     }
 
     fn soft_break(&mut self) {
@@ -739,6 +779,8 @@ impl InlineBuilder {
         let mut size = base.size * st.size_scale;
         let family = if st.code || st.kbd {
             FontFamily::Name("code".into())
+        } else if st.math {
+            FontFamily::Name("math".into())
         } else if st.strong || base.bold {
             bold_family()
         } else {
@@ -764,12 +806,16 @@ impl InlineBuilder {
             th.link
         } else if st.code {
             th.code
+        } else if st.math {
+            th.math_fg
         } else {
             base.color
         };
         let mut background = st.bg.unwrap_or(Color32::TRANSPARENT);
         if st.code || st.kbd {
             background = th.code_bg;
+        } else if st.math {
+            background = th.math_bg;
         }
         if st.highlight {
             background = th.mark_bg;
@@ -782,7 +828,7 @@ impl InlineBuilder {
             color,
             background,
             expand_bg: if background == Color32::TRANSPARENT { 0.0 } else { 1.5 },
-            italics: st.emph,
+            italics: st.emph || st.math,
             underline: if st.underline {
                 Stroke::new(1.0, color)
             } else {
@@ -897,6 +943,10 @@ impl InlineBuilder {
                 Atom::Media(card) => {
                     flush_job(&mut job, &mut links, &mut chars, &mut chunks);
                     chunks.push(Chunk::Media(card));
+                }
+                Atom::DisplayMath(expr) => {
+                    flush_job(&mut job, &mut links, &mut chars, &mut chunks);
+                    chunks.push(Chunk::DisplayMath(expr));
                 }
             }
         }
@@ -1101,6 +1151,10 @@ impl<'t> DocParser<'t> {
         } else if inl.chunks.len() == 1 && inl.anchors.is_empty() && matches!(inl.chunks[0], Chunk::Media(_)) {
             if let Some(Chunk::Media(card)) = inl.chunks.pop() {
                 self.push_block(Block::Media(card));
+            }
+        } else if inl.chunks.len() == 1 && inl.anchors.is_empty() && matches!(inl.chunks[0], Chunk::DisplayMath(_)) {
+            if let Some(Chunk::DisplayMath(expr)) = inl.chunks.pop() {
+                self.push_block(Block::DisplayMath(expr));
             }
         } else if !inl.chunks.is_empty() || !inl.anchors.is_empty() {
             self.push_block(Block::Paragraph(inl));
@@ -1383,7 +1437,9 @@ impl<'t> DocParser<'t> {
                     }
                 }
             },
-            Event::Code(t) | Event::InlineMath(t) | Event::DisplayMath(t) => self.ib().code(&t),
+            Event::Code(t) => self.ib().code(&t),
+            Event::InlineMath(t) => self.ib().inline_math(&t),
+            Event::DisplayMath(t) => self.ib().display_math(&t),
             Event::Html(t) => match &mut self.leaf {
                 Leaf::Html(buf) => buf.push_str(&t),
                 _ => {
@@ -2293,6 +2349,7 @@ mod tests {
             &ParseOptions {
                 sup_sub: false,
                 front_matter: true,
+                math: true,
             },
         );
         assert_eq!(doc.blocks.len(), 4);
@@ -2315,6 +2372,7 @@ mod tests {
             &ParseOptions {
                 sup_sub: false,
                 front_matter: true,
+                math: true,
             },
         );
         assert_eq!(doc.blocks.len(), doc.block_ranges.len());
@@ -2343,6 +2401,7 @@ mod tests {
             &ParseOptions {
                 sup_sub: true,
                 front_matter: true,
+                math: true,
             },
         );
         assert!(matches!(doc.blocks[0], Block::FrontMatter(_)));
@@ -2362,5 +2421,72 @@ mod tests {
         assert_eq!(url, "https://example.com/a.png");
         assert_eq!(title.as_deref(), Some("图标题"));
         assert_eq!(*link, Some(Target::Url("https://rust-lang.org".into())));
+    }
+
+    #[test]
+    fn math_parsing_distinguishes_math_from_code_and_ignores_prices() {
+        let md = "行内 $a^2 + b^2 = c^2$ 与 `code` 以及价格 $5 和 $10。\n\n$$\n\\sum_{i=1}^n i\n$$\n";
+        let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
+        let doc = parse(
+            md,
+            &th,
+            &ParseOptions {
+                sup_sub: false,
+                front_matter: false,
+                math: true,
+            },
+        );
+        assert_eq!(doc.blocks.len(), 2);
+
+        let Block::Paragraph(inl) = &doc.blocks[0] else {
+            panic!("expected paragraph");
+        };
+        let Chunk::Text(rich) = &inl.chunks[0] else {
+            panic!("expected rich text");
+        };
+        assert!(rich.job.text.contains("$5 和 $10"));
+
+        let math_sec = rich
+            .job
+            .sections
+            .iter()
+            .find(|s| &rich.job.text[s.byte_range.start.0..s.byte_range.end.0] == "a^2 + b^2 = c^2")
+            .expect("inline math section should exist");
+        let code_sec = rich
+            .job
+            .sections
+            .iter()
+            .find(|s| &rich.job.text[s.byte_range.start.0..s.byte_range.end.0] == "code")
+            .expect("inline code section should exist");
+        let price_sec = rich
+            .job
+            .sections
+            .iter()
+            .find(|s| rich.job.text[s.byte_range.start.0..s.byte_range.end.0].contains("$5 和 $10"))
+            .expect("price text should remain plain text");
+
+        assert_eq!(math_sec.format.font_id.family, FontFamily::Name("math".into()));
+        assert!(math_sec.format.italics);
+        assert_eq!(math_sec.format.color, th.math_fg);
+        assert_eq!(math_sec.format.background, th.math_bg);
+        assert_ne!(math_sec.format.font_id.family, code_sec.format.font_id.family);
+        assert_ne!(math_sec.format.background, code_sec.format.background);
+        assert!(!price_sec.format.italics);
+        assert_eq!(price_sec.format.font_id.family, FontFamily::Proportional);
+
+        assert!(matches!(&doc.blocks[1], Block::DisplayMath(s) if s.contains("\\sum_{i=1}^n i")));
+
+        // 关闭 math 开关后，公式保留为普通文本
+        let disabled = parse(
+            "$x + y$\n\n$$z$$",
+            &th,
+            &ParseOptions {
+                sup_sub: false,
+                front_matter: false,
+                math: false,
+            },
+        );
+        assert!(matches!(&disabled.blocks[0], Block::Paragraph(_)));
+        assert!(matches!(&disabled.blocks[1], Block::Paragraph(_)));
     }
 }
