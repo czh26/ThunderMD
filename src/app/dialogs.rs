@@ -700,6 +700,133 @@ impl MdApp {
         }
     }
 
+    pub(super) fn table_dialog_window(&mut self, ctx: &egui::Context) {
+        let backdrop_active =
+            self.table_dialog_open && !self.settings_open && !self.shortcuts_ui.open && !self.recovery_dialog_open;
+        dialog::paint_single_dialog_backdrop(ctx, dialog::table_dialog_id(), backdrop_active);
+
+        if !self.table_dialog_open || self.doc().is_special() {
+            if self.doc().is_special() {
+                self.table_dialog_open = false;
+            }
+            dialog::reset_dialog_drag_offset(ctx, dialog::table_dialog_id());
+            return;
+        }
+
+        let mut open = self.table_dialog_open;
+        let mut insert_clicked = false;
+        let mut cancel_clicked = false;
+        let spec = theme::current(ctx);
+
+        if !self.settings_open
+            && !self.shortcuts_ui.open
+            && !self.recovery_dialog_open
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            insert_clicked = true;
+        }
+
+        dialog::dialog_shell(
+            ctx,
+            dialog::table_dialog_id(),
+            430.0,
+            370.0,
+            "table_dialog_scroll",
+            "插入 Markdown 表格",
+            "设置行数与列数，确认后在光标处插入 GFM 表格",
+            &mut open,
+            |ui, section| match section {
+                dialog::DialogSection::SubHeader => {}
+                dialog::DialogSection::Body => {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(16, 14))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 10.0;
+                            dialog::section_card(ui, "表格尺寸", Some("GFM 表格"), |ui| {
+                                ui.spacing_mut().item_spacing.y = 6.0;
+                                dialog::setting_row(ui, "行数（含表头）", |ui| {
+                                    let mut r_f = (self.table_rows.clamp(2, 20)) as f32;
+                                    let txt = format!("{} 行", self.table_rows.clamp(2, 20));
+                                    let (changed, _) = dialog::value_slider(
+                                        ui,
+                                        "slider_table_rows",
+                                        &mut r_f,
+                                        2.0..=20.0,
+                                        1.0,
+                                        &txt,
+                                        60.0,
+                                    );
+                                    if changed {
+                                        self.table_rows = (r_f.round() as usize).clamp(2, 20);
+                                    }
+                                });
+                                dialog::setting_row(ui, "列数", |ui| {
+                                    let mut c_f = (self.table_cols.clamp(1, 12)) as f32;
+                                    let txt = format!("{} 列", self.table_cols.clamp(1, 12));
+                                    let (changed, _) = dialog::value_slider(
+                                        ui,
+                                        "slider_table_cols",
+                                        &mut c_f,
+                                        1.0..=12.0,
+                                        1.0,
+                                        &txt,
+                                        60.0,
+                                    );
+                                    if changed {
+                                        self.table_cols = (c_f.round() as usize).clamp(1, 12);
+                                    }
+                                });
+                            });
+
+                            let rows = self.table_rows.clamp(2, 20);
+                            let cols = self.table_cols.clamp(1, 12);
+                            let summary = format!("将插入 {} 行 × {} 列（1 行表头 + {} 行数据）", rows, cols, rows - 1);
+                            Frame::new()
+                                .fill(spec.input_bg)
+                                .stroke(Stroke::new(1.0, spec.border))
+                                .corner_radius(6)
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(egui::RichText::new(summary).size(12.5).color(spec.text_fg));
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new("支持 Ctrl+Z 一步撤销 · 按 Enter 确认插入")
+                                            .size(11.5)
+                                            .color(spec.muted_fg),
+                                    );
+                                });
+                        });
+                }
+                dialog::DialogSection::Footer => {
+                    if dialog::secondary_button(ui, "重置 3×3").clicked() {
+                        self.table_rows = 3;
+                        self.table_cols = 3;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if dialog::primary_button(ui, "插入表格").clicked() {
+                            insert_clicked = true;
+                        }
+                        if dialog::secondary_button(ui, "取消").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                }
+            },
+        );
+
+        self.table_dialog_open = open && !insert_clicked && !cancel_clicked;
+        if insert_clicked {
+            let rows = self.table_rows.clamp(2, 20);
+            let cols = self.table_cols.clamp(1, 12);
+            self.run_editor_format(ctx, |c, d| crate::editor::insert_table(c, d, rows, cols));
+        }
+        if !self.table_dialog_open {
+            dialog::reset_dialog_drag_offset(ctx, dialog::table_dialog_id());
+        }
+    }
+
     pub(super) fn stats_popup_window(&mut self, ctx: &egui::Context) {
         if !self.stats_popup_open || self.doc().is_special() {
             return;

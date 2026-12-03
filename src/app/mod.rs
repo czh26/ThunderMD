@@ -77,6 +77,9 @@ pub struct MdApp {
     sidebar: SidebarState,
     jobs: crate::jobs::JobHub,
     export_dialog_open: bool,
+    table_dialog_open: bool,
+    table_rows: usize,
+    table_cols: usize,
     shortcuts_ui: crate::shortcuts_ui::ShortcutsUiState,
     manual: ManualState,
     last_doc_uid: Option<u64>,
@@ -240,6 +243,9 @@ impl MdApp {
             sidebar: SidebarState::default(),
             jobs: crate::jobs::JobHub::default(),
             export_dialog_open: false,
+            table_dialog_open: false,
+            table_rows: 3,
+            table_cols: 3,
             shortcuts_ui: crate::shortcuts_ui::ShortcutsUiState::default(),
             manual: ManualState::default(),
             last_doc_uid: None,
@@ -682,6 +688,7 @@ impl eframe::App for MdApp {
         self.overwrite_save_dialog(ctx);
         self.error_dialog(ctx);
         self.export_dialog_window(ctx);
+        self.table_dialog_window(ctx);
         self.recovery_dialog_window(ctx);
         dialog::paint_backdrop_and_sync_layers(ctx, self.settings_open, self.shortcuts_ui.open);
         self.settings_window(ctx);

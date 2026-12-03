@@ -381,21 +381,79 @@ pub fn fence_enter_patch(text: &str, sel_chars: Range<usize>) -> Option<TextPatc
     })
 }
 
+fn apply_format_fn(
+    ctx: &egui::Context,
+    doc: &mut Document,
+    build: impl FnOnce(&str, Range<usize>) -> Option<TextPatch>,
+) {
+    let sel = current_selection_chars(ctx, doc.uid, &doc.text);
+    if let Some(patch) = build(&doc.text, sel) {
+        apply_text_patch(ctx, doc, patch);
+    }
+}
+
+pub fn toggle_bold(ctx: &egui::Context, doc: &mut Document) {
+    apply_format_fn(ctx, doc, |t, s| crate::format::toggle_wrap(t, s, "**"));
+}
+
+pub fn toggle_italic(ctx: &egui::Context, doc: &mut Document) {
+    apply_format_fn(ctx, doc, |t, s| crate::format::toggle_wrap(t, s, "*"));
+}
+
+pub fn toggle_strikethrough(ctx: &egui::Context, doc: &mut Document) {
+    apply_format_fn(ctx, doc, |t, s| crate::format::toggle_wrap(t, s, "~~"));
+}
+
+pub fn toggle_highlight(ctx: &egui::Context, doc: &mut Document) {
+    apply_format_fn(ctx, doc, |t, s| crate::format::toggle_wrap(t, s, "=="));
+}
+
 pub fn toggle_inline_code(ctx: &egui::Context, doc: &mut Document) {
-    apply_edit(ctx, doc, |text, before| {
-        let r = sorted_char_range(before);
-        let b0 = char_to_byte(text, r.start);
-        let b1 = char_to_byte(text, r.end);
-        let sel = &text[b0..b1];
-        if r.start < r.end {
-            let insert = format!("`{sel}`");
-            text.replace_range(b0..b1, &insert);
-            CCursorRange::two(CCursor::new(r.start + 1), CCursor::new(r.end + 1))
-        } else {
-            text.replace_range(b0..b0, "``");
-            CCursorRange::one(CCursor::new(r.start + 1))
-        }
+    apply_format_fn(ctx, doc, |t, s| crate::format::toggle_wrap(t, s, "`"));
+}
+
+pub fn insert_link(ctx: &egui::Context, doc: &mut Document) {
+    let clip = clipboard::get_text();
+    apply_format_fn(ctx, doc, |t, s| crate::format::insert_link_patch(t, s, clip.as_deref()));
+}
+
+pub fn insert_image(ctx: &egui::Context, doc: &mut Document) {
+    let clip = clipboard::get_text();
+    apply_format_fn(ctx, doc, |t, s| {
+        crate::format::insert_image_patch(t, s, clip.as_deref())
     });
+}
+
+pub fn toggle_heading(ctx: &egui::Context, doc: &mut Document, level: u8) {
+    apply_format_fn(ctx, doc, |t, s| crate::format::toggle_heading(t, s, level));
+}
+
+pub fn promote_heading(ctx: &egui::Context, doc: &mut Document) {
+    apply_format_fn(ctx, doc, crate::format::promote_heading);
+}
+
+pub fn demote_heading(ctx: &egui::Context, doc: &mut Document) {
+    apply_format_fn(ctx, doc, crate::format::demote_heading);
+}
+
+pub fn toggle_blockquote(ctx: &egui::Context, doc: &mut Document) {
+    apply_format_fn(ctx, doc, crate::format::toggle_blockquote);
+}
+
+pub fn toggle_bullet_list(ctx: &egui::Context, doc: &mut Document) {
+    apply_format_fn(ctx, doc, crate::format::toggle_bullet_list);
+}
+
+pub fn toggle_ordered_list(ctx: &egui::Context, doc: &mut Document) {
+    apply_format_fn(ctx, doc, crate::format::toggle_ordered_list);
+}
+
+pub fn toggle_task_list(ctx: &egui::Context, doc: &mut Document) {
+    apply_format_fn(ctx, doc, crate::format::toggle_task_list);
+}
+
+pub fn insert_table(ctx: &egui::Context, doc: &mut Document, rows: usize, cols: usize) {
+    apply_format_fn(ctx, doc, |t, s| crate::format::insert_table_patch(t, s, rows, cols));
 }
 
 pub fn insert_code_block(ctx: &egui::Context, doc: &mut Document) {
@@ -465,6 +523,7 @@ fn process_pre_events(
     let ime_id = egui::Id::unique(("editor_ime", doc.uid));
     let mut composing = ctx.data_mut(|d| d.get_temp::<bool>(ime_id).unwrap_or(false));
     let mut events = ctx.input_mut(|i| std::mem::take(&mut i.events));
+    let mut strip_tab_text = false;
     let mut i = 0;
 
     while i < events.len() {
@@ -550,9 +609,24 @@ fn process_pre_events(
                 ..
             } if !composing && !modifiers.ctrl && !modifiers.command && !modifiers.alt && !modifiers.shift => {
                 let sel = current_selection_chars(ctx, doc.uid, &doc.text);
-                if let Some(patch) = fence_enter_patch(&doc.text, sel) {
+                if let Some(patch) = fence_enter_patch(&doc.text, sel.clone())
+                    .or_else(|| crate::format::list_enter_patch(&doc.text, sel))
+                {
                     apply_text_patch(ctx, doc, patch);
                     consumed = true;
+                }
+            }
+            Event::Key {
+                key: Key::Tab,
+                pressed: true,
+                modifiers,
+                ..
+            } if !composing && !modifiers.ctrl && !modifiers.command && !modifiers.alt => {
+                let sel = current_selection_chars(ctx, doc.uid, &doc.text);
+                if let Some(patch) = crate::format::list_tab_patch(&doc.text, sel, modifiers.shift) {
+                    apply_text_patch(ctx, doc, patch);
+                    consumed = true;
+                    strip_tab_text = true;
                 }
             }
             _ => {}
@@ -563,6 +637,10 @@ fn process_pre_events(
         } else {
             i += 1;
         }
+    }
+
+    if strip_tab_text {
+        events.retain(|ev| !matches!(ev, Event::Text(s) if s == "\t"));
     }
 
     ctx.input_mut(|i| i.events = events);
@@ -1037,5 +1115,125 @@ mod tests {
         doc.find.ensure_updated(&ctx, &doc.text, doc.version, true);
         assert_eq!(doc.text, "ppppp\n欢迎通过\n");
         assert_eq!(doc.find.matches, vec![(old_match.start + 1)..(old_match.end + 1)]);
+    }
+
+    #[test]
+    fn ime_composing_does_not_intercept_enter_or_tab_and_format_undoes_in_one_step() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, crate::theme::ThemeId::ZenHorizon);
+
+        let mut doc = Document::from_file("list.md".into(), "- 列表项".into());
+        let end = doc.text.len();
+        doc.pending_selection = Some(end..end);
+        ctx.memory_mut(|m| m.request_focus(editor_id(doc.uid)));
+
+        let cfg = EditorConfig {
+            font_size: 15.0,
+            max_content_width: 0.0,
+            auto_pair: true,
+            auto_pair_in_code: true,
+            paste_html_as_md: false,
+            base_dir: None,
+        };
+        let run_step = |doc: &mut Document, events: Vec<Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(480.0, 400.0))),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = show(ui, doc, &cfg);
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        // 首帧初始化光标与焦点
+        run_step(&mut doc, Vec::new());
+
+        // IME 组字期间，Enter / Tab 必须保留在事件中不被列表编辑拦截
+        run_step(
+            &mut doc,
+            vec![
+                Event::Ime(ImeEvent::Preedit {
+                    text: "ni".into(),
+                    active_range_chars: None,
+                }),
+                Event::Key {
+                    key: Key::Tab,
+                    physical_key: Some(Key::Tab),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            !doc.text.starts_with("  - "),
+            "IME composing should not trigger list Tab indent, got {:?}",
+            doc.text
+        );
+
+        // 结束组字后重置内容并测试 Tab 缩进 + Enter 续写 + 单步 Ctrl+Z 撤回
+        doc.text = "- 列表项".into();
+        doc.pending_selection = Some(doc.text.len()..doc.text.len());
+        run_step(&mut doc, vec![Event::Ime(ImeEvent::Commit(String::new()))]);
+        run_step(
+            &mut doc,
+            vec![Event::Key {
+                key: Key::Tab,
+                physical_key: Some(Key::Tab),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(doc.text, "  - 列表项");
+
+        run_step(
+            &mut doc,
+            vec![Event::Key {
+                key: Key::Enter,
+                physical_key: Some(Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(doc.text, "  - 列表项\n  - ");
+
+        // 一次 Ctrl+Z 撤回 Enter 续写
+        let ctrl_cmd = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        run_step(
+            &mut doc,
+            vec![Event::Key {
+                key: Key::Z,
+                physical_key: Some(Key::Z),
+                pressed: true,
+                repeat: false,
+                modifiers: ctrl_cmd,
+            }],
+        );
+        assert_eq!(doc.text, "  - 列表项");
+
+        // 再一次 Ctrl+Z 撤回 Tab 缩进
+        run_step(
+            &mut doc,
+            vec![Event::Key {
+                key: Key::Z,
+                physical_key: Some(Key::Z),
+                pressed: true,
+                repeat: false,
+                modifiers: ctrl_cmd,
+            }],
+        );
+        assert_eq!(doc.text, "- 列表项");
     }
 }

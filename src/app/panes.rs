@@ -205,6 +205,7 @@ impl MdApp {
             || self.confirm.is_some()
             || self.error.is_some()
             || self.export_dialog_open
+            || self.table_dialog_open
             || !self.pending_decode_fallback.is_empty()
             || !self.pending_large_file_confirm.is_empty()
             || self.pending_utf8_save.is_some()

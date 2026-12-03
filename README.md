@@ -37,6 +37,8 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 
 - **三种视图**：编辑、分屏（默认）、预览，可随时切换；另有**源代码模式**切换。
 - 编辑区内置轻量 **Markdown 语法高亮**，行尾两个空格的硬换行以淡色 `·` 标出。
+- **Markdown 快捷格式化**：支持粗体、斜体、删除线、高亮、行内代码包裹/切换，一至六级标题与升降级，引用、无序/有序/任务列表切换，智能识别剪贴板 URL 插入链接/图片，以及弹窗自定义行列数插入 GFM 表格；所有格式化操作均支持 `Ctrl+Z` 一步撤销。
+- **列表与围栏智能编辑**：在无序、有序、任务列表或引用行按 `Enter` 自动续写前缀（有序编号自动递增，空项逐级退缩进或退出列表）；列表行或多行选区按 `Tab` / `Shift+Tab` 整体缩进或反缩进；代码围栏未闭合时按 `Enter` 自动补全闭合围栏。
 - **自动闭合**括号、引号与代码围栏，可单独设置是否在代码块内生效。
 - **查找与替换**：支持区分大小写、全词匹配和正则表达式。
 - **任务列表可交互**：在预览中点击复选框会同步回写源码。
@@ -136,13 +138,16 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 | 查找 | `Ctrl+F` | 替换 | `Ctrl+H` |
 | 查找下一个 / 上一个 | `F3` / `Shift+F3` | 显示 / 隐藏侧边栏 | `Ctrl+B` |
 | 侧边栏：文件树 / 文章列表 / 大纲 | `Ctrl+Shift+1` / `2` / `3` | 切换日 / 夜主题 | `Ctrl+Shift+D` |
-| 行内代码 | ``Ctrl+` `` | 代码块 | ``Ctrl+Shift+` `` |
-| 复制为 HTML | `Ctrl+Shift+C` | 纯文本粘贴 | `Ctrl+Shift+V` |
-| 增大 / 减小 / 重置字号 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 外观与编辑器设置 | `Ctrl+,` |
-| 快捷键设置 | `Ctrl+K` | 语法说明书 | `F1` |
+| 粗体 / 斜体 | `Ctrl+Shift+B` / `Ctrl+I` | 删除线 / 高亮 | `Ctrl+Shift+X` / `Ctrl+Shift+H` |
+| 行内代码 / 代码块 | ``Ctrl+` `` / ``Ctrl+Shift+` `` | 插入链接 / 图片 | `Ctrl+L` / `Ctrl+Shift+I` |
+| 一至六级标题 | `Ctrl+Alt+1` ~ `Ctrl+Alt+6` | 引用 | `Ctrl+Shift+Q` |
+| 有序 / 无序 / 任务列表 | `Ctrl+Shift+7` / `8` / `9` | 复制为 HTML | `Ctrl+Shift+C` |
+| 纯文本粘贴 | `Ctrl+Shift+V` | 增大 / 减小 / 重置字号 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| 外观与编辑器设置 | `Ctrl+,` | 快捷键设置 | `Ctrl+K` |
+| 语法说明书 | `F1` | | |
 
 > [!NOTE]
-> 「欢迎主页」「导入 HTML」「导出 HTML」「导出 HTML 片段」「复制为 Markdown」「设为默认 Markdown 编辑器」以及「选择主题 01–05」默认未绑定快捷键，可按需自行设置。
+> 「欢迎主页」「导入 HTML」「导出 HTML」「导出 HTML 片段」「复制为 Markdown」「提升 / 降低标题级别」「插入表格…」「设为默认 Markdown 编辑器」以及「选择主题 01–05」默认未绑定快捷键，可按需自行设置。
 
 ## 🛠️ 构建与测试
 
@@ -219,6 +224,7 @@ ThunderMD/
     ├── window_frame.rs    # 自绘无边框窗口框架
     ├── fonts.rs           # 系统字体扫描与按需加载
     ├── editor.rs          # 编辑器面板、自动补全
+    ├── format.rs          # Markdown 格式化与列表智能编辑纯函数
     ├── highlight.rs       # 编辑区 Markdown 语法高亮与查找匹配叠加
     ├── find.rs            # 查找与替换
     ├── markdown.rs        # Markdown 解析与排版（pulldown-cmark → Doc）

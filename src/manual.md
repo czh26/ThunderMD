@@ -22,7 +22,7 @@ ThunderMD 语法说明书数据文件（编译时通过 include_str!("manual.md"
 id: heading-atx
 keywords: 标题, 井号, heading, title, h1, h2, h3, h4, h5, h6
 mode: block
-note: `#` 与标题文字之间至少保留一个空格；一、二级标题下方自带分割细线。
+note: `#` 与标题文字之间至少保留一个空格；一、二级标题下方自带分割细线。快捷键 `Ctrl+Alt+1`~`6` 可快速切换标题级别。
 在行首使用 1 到 6 个 `#` 号表示不同层级的标题，支持目录与大纲提取。
 ~~~~markdown
 # 一级标题
@@ -113,6 +113,7 @@ mode: inline
 id: style-bold
 keywords: 加粗, 粗体, 强调, bold, strong, b
 mode: inline
+note: 快捷键 `Ctrl+Shift+B` 可包裹或取消包裹粗体。
 用成对的两个星号 `**` 或两个下划线 `__` 包裹需要加粗的文字。
 ~~~~markdown
 这是 **重要结论**，也可以写成 __同样加粗__。
@@ -122,7 +123,7 @@ mode: inline
 id: style-italic
 keywords: 斜体, 倾斜, italic, emphasis, em
 mode: inline
-note: 单词内部的 `snake_case` 下划线不会被误识别为斜体。
+note: 单词内部的 `snake_case` 下划线不会被误识别为斜体；快捷键 `Ctrl+I` 可快速切换斜体。
 用单个星号 `*` 或下划线 `_` 包裹文字使其倾斜。
 ~~~~markdown
 这是 *斜体强调*，以及 _英文 italic 写法_。
@@ -141,7 +142,7 @@ mode: inline
 id: style-strikethrough
 keywords: 删除线, 划线, 作废, strikethrough, strike, del
 mode: inline
-note: 推荐始终写两个波浪线 `~~`，不受上标/下标设置影响。
+note: 推荐始终写两个波浪线 `~~`，不受上标/下标设置影响；快捷键 `Ctrl+Shift+X`。
 用成对的两个波浪线 `~~` 为文字添加删除线。
 ~~~~markdown
 原价 ~~199 元~~，现价 99 元。
@@ -152,6 +153,7 @@ id: style-highlight
 keywords: 高亮, 荧光笔, 标记, highlight, mark
 tags: ThunderMD 扩展语法，其他编辑器可能不支持
 mode: inline
+note: 快捷键 `Ctrl+Shift+H` 可快速切换高亮标记。
 用成对的双等号 `==` 包裹文字，添加醒目的高亮底色。
 ~~~~markdown
 请重点核对 ==截止日期与版本号==。
@@ -197,7 +199,7 @@ mode: inline
 id: list-unordered
 keywords: 无序列表, 项目符号, 圆点, bullet, unordered list, ul
 mode: block
-note: 符号后面必须保留至少一个空格。
+note: 符号后面必须保留至少一个空格；快捷键 `Ctrl+Shift+8`。按 `Enter` 自动续写，空项再按 `Enter` 退缩进或退出；`Tab` / `Shift+Tab` 可缩进/反缩进。
 在行首使用 `-`、`*` 或 `+` 加空格创建无序列表。
 ~~~~markdown
 - 需求分析
@@ -209,6 +211,7 @@ note: 符号后面必须保留至少一个空格。
 id: list-ordered
 keywords: 有序列表, 编号, 数字列表, ordered list, ol
 mode: block
+note: 快捷键 `Ctrl+Shift+7`；编辑区按 `Enter` 续写时编号会自动加 1。
 在行首使用 `数字.` 加空格创建有序列表，渲染时会自动顺延编号。
 ~~~~markdown
 1. 拉取最新代码
@@ -263,7 +266,7 @@ mode: block
 id: list-task
 keywords: 任务列表, 待办, 复选框, checklist, todo, task list
 mode: block
-note: 在普通文档的预览窗格中直接点击复选框，可同步回写源码状态。
+note: 在普通文档的预览窗格中直接点击复选框，可同步回写源码状态；快捷键 `Ctrl+Shift+9`，按 `Enter` 自动续写未勾选任务项。
 在无序列表标记后写 `[ ]`（未完成）或 `[x]`（已完成）生成可交互待办清单。
 ~~~~markdown
 - [x] 完成需求调研
@@ -277,6 +280,7 @@ note: 在普通文档的预览窗格中直接点击复选框，可同步回写�
 id: quote-basic
 keywords: 引用, 块引用, blockquote, quote
 mode: block
+note: 快捷键 `Ctrl+Shift+Q` 可快速切换引用格式，按 `Enter` 自动续写。
 在行首使用 `>` 加空格表示引用块，内部可混排加粗、链接、列表等格式。
 ~~~~markdown
 > 好的工具应当减少记忆负担，让用户专注内容本身。
@@ -415,6 +419,7 @@ note: 缩进代码块无法指定语言名称，通用场景建议优先使用�
 id: link-inline
 keywords: 链接, 超链接, 网址, link, url, href
 mode: inline
+note: 快捷键 `Ctrl+L`；选中文字或剪贴板已有网址时会自动填入对应字段。
 使用 `[显示文字](目标地址)` 创建可点击的超链接。
 ~~~~markdown
 欢迎访问 [Rust 官方网站](https://www.rust-lang.org)。
@@ -489,7 +494,7 @@ mode: inline
 id: image-basic
 keywords: 图片, 插图, 图像, image, img, picture
 mode: block
-note: 本例使用内置演示资源保证离线预览；实际写作时请换成 `https://...` 网络图或本地路径。
+note: 本例使用内置演示资源保证离线预览；实际写作时请换成 `https://...` 网络图或本地路径。快捷键 `Ctrl+Shift+I` 可快速插入图片语法。
 使用 `![替代文本](图片地址)` 插入图片，替代文本用于图片未加载时的悬停说明。
 ~~~~markdown
 ![山川风景示意图](bytes://thundermd/landscape.png)
@@ -551,6 +556,7 @@ mode: block
 id: table-basic
 keywords: 表格, 列表格, table, grid
 mode: block
+note: 可在顶部菜单「编辑 → 插入表格…」中指定行数与列数一键生成表格模板。
 用竖线 `|` 分隔列，表头下方必须有一行由三个以上 `-` 组成的分隔行。
 ~~~~markdown
 | 功能 | 状态 | 说明 |

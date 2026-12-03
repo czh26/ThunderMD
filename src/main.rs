@@ -16,6 +16,7 @@ mod file_assoc;
 mod file_io;
 mod find;
 mod fonts;
+mod format;
 mod highlight;
 mod html_inline;
 mod import;
