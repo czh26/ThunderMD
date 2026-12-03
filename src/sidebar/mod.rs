@@ -1,8 +1,9 @@
-//! 侧边栏容器与文件监听协调（文件树 / 文章列表 / 大纲）。
+//! 侧边栏容器与文件监听协调（文件树 / 文章列表 / 大纲 / 搜索）。
 
 pub mod articles;
 pub mod files;
 pub mod outline;
+pub mod search;
 
 use crate::markdown::{Heading, bold_family};
 use crate::settings::SidebarTab;
@@ -13,7 +14,9 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Frame, Margin, Rec
 use files::{FilesAction, FilesState};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use outline::OutlineState;
+use search::{DirtyDocSnapshot, SearchAction, SearchState};
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -27,6 +30,7 @@ pub enum SidebarAction {
     Renamed { old: PathBuf, new: PathBuf },
     Deleted(PathBuf),
     JumpToOutline { anchor: String, byte_offset: usize },
+    OpenSearchMatch { path: PathBuf, byte_range: Range<usize> },
 }
 
 #[derive(Default)]
@@ -34,6 +38,7 @@ pub struct SidebarState {
     pub files: FilesState,
     pub articles: ArticlesState,
     pub outline: OutlineState,
+    pub search: SearchState,
     watch_root: Option<PathBuf>,
     watcher: Option<RecommendedWatcher>,
     watch_rx: Option<mpsc::Receiver<Vec<PathBuf>>>,
@@ -160,6 +165,7 @@ impl SidebarState {
         }
         self.files.set_root(clean.as_deref());
         self.articles.set_root(ctx, clean.as_deref());
+        self.search.set_root(clean.as_deref());
     }
 
     pub fn poll_watchers(&mut self, ctx: &egui::Context) -> Vec<PathBuf> {
@@ -224,6 +230,7 @@ impl SidebarState {
         doc_uid: u64,
         headings: &[Heading],
         top_byte: usize,
+        dirty_docs: &[DirtyDocSnapshot],
     ) -> (Option<SidebarAction>, f32) {
         let mut action: Option<SidebarAction> = None;
         let spec = theme::current(ctx);
@@ -239,10 +246,10 @@ impl SidebarState {
             .show(ui, |ui| {
                 *ui.visuals_mut() = theme::sidebar_visuals(ctx).clone();
 
-                // 顶部紧凑分段条：文件 | 文章 | 大纲 + 右对齐 📂
+                // 顶部紧凑分段条：文件 | 文章 | 大纲 | 搜索 + 右对齐 📂
                 let (hdr_rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), SIDEBAR_HEADER_H), Sense::hover());
-                let compact_sb = hdr_rect.width() < 185.0;
+                let compact_sb = hdr_rect.width() < 205.0;
                 let folder_rect = Rect::from_min_size(
                     pos2(
                         hdr_rect.right() - if compact_sb { 28.0 } else { 32.0 },
@@ -274,31 +281,61 @@ impl SidebarState {
                     (SidebarTab::Files, "文件"),
                     (SidebarTab::Articles, "文章"),
                     (SidebarTab::Outline, "大纲"),
+                    (SidebarTab::Search, "搜索"),
                 ];
-                let tab_pad = if compact_sb { 6.0 } else { 12.0 };
-                let tab_gap = if compact_sb { 2.0 } else { 4.0 };
-                let mut x = hdr_rect.left() + if compact_sb { 6.0 } else { 10.0 };
-                for (t_val, t_label) in tabs {
-                    let is_cur = *tab == t_val;
+                let font_sz = if hdr_rect.width() < 175.0 {
+                    11.5
+                } else if compact_sb {
+                    12.0
+                } else {
+                    13.0
+                };
+                let left_margin = if compact_sb { 5.0 } else { 8.0 };
+                let avail_tabs_w = (folder_rect.left() - hdr_rect.left() - left_margin - 4.0).max(0.0);
+                let mut text_ws = [0.0f32; 4];
+                let mut sum_text_w = 0.0f32;
+                for (idx, (t_val, t_label)) in tabs.iter().enumerate() {
+                    let is_cur = *tab == *t_val;
                     let font = if is_cur {
-                        FontId::new(13.0, bold_family())
+                        FontId::new(font_sz, bold_family())
                     } else {
-                        FontId::proportional(13.0)
+                        FontId::proportional(font_sz)
                     };
                     let w = ui
-                        .fonts_mut(|f| f.layout_no_wrap(t_label.into(), font.clone(), sc.fg))
+                        .fonts_mut(|f| f.layout_no_wrap((*t_label).into(), font, sc.fg))
                         .size()
-                        .x
-                        + tab_pad;
+                        .x;
+                    text_ws[idx] = w;
+                    sum_text_w += w;
+                }
+                let rem = (avail_tabs_w - sum_text_w).max(0.0);
+                let tab_gap = (rem * 0.18 / 3.0).clamp(1.0, 4.0);
+                let tab_pad = ((rem - tab_gap * 3.0) / 4.0).clamp(2.0, 12.0);
+                let tabs_clip = Rect::from_min_max(hdr_rect.min, pos2(folder_rect.left() - 2.0, hdr_rect.max.y));
+
+                let mut x = hdr_rect.left() + left_margin;
+                for (idx, (t_val, t_label)) in tabs.into_iter().enumerate() {
+                    let is_cur = *tab == t_val;
+                    let font = if is_cur {
+                        FontId::new(font_sz, bold_family())
+                    } else {
+                        FontId::proportional(font_sz)
+                    };
+                    let w = text_ws[idx] + tab_pad;
                     let r = Rect::from_min_size(pos2(x, hdr_rect.top() + 3.0), vec2(w, SIDEBAR_HEADER_H - 4.0));
-                    let resp = ui.interact(r, ui.make_persistent_id(("sb_tab", t_label)), Sense::click());
+                    let resp = ui.interact(
+                        r.intersect(tabs_clip),
+                        ui.make_persistent_id(("sb_tab", t_label)),
+                        Sense::click(),
+                    );
+                    let painter = ui.painter().with_clip_rect(tabs_clip);
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         if !is_cur {
-                            ui.painter().rect_filled(r.shrink(2.0), 4.0, sc.hover_bg);
+                            painter.rect_filled(r.shrink(2.0), 4.0, sc.hover_bg);
                         }
                     }
-                    ui.painter().text(
+                    painter.text(
                         r.center(),
                         Align2::CENTER_CENTER,
                         t_label,
@@ -306,7 +343,7 @@ impl SidebarState {
                         if is_cur { sc.strong_fg } else { sc.muted_fg },
                     );
                     if is_cur {
-                        ui.painter().hline(
+                        painter.hline(
                             (r.left() + 3.0)..=(r.right() - 3.0),
                             hdr_rect.bottom() - 1.0,
                             Stroke::new(2.0, sc.tab_underline),
@@ -314,6 +351,9 @@ impl SidebarState {
                     }
                     if resp.clicked() {
                         *tab = t_val;
+                        if t_val == SidebarTab::Search {
+                            self.search.focus_query = true;
+                        }
                     }
                     x += w + tab_gap;
                 }
@@ -352,6 +392,16 @@ impl SidebarState {
                                 action = Some(SidebarAction::JumpToOutline {
                                     anchor: jump.anchor,
                                     byte_offset: jump.byte_offset,
+                                });
+                            }
+                        }
+                        SidebarTab::Search => {
+                            if let Some(act) = self.search.ui(ui, ctx, dirty_docs) {
+                                action = Some(match act {
+                                    SearchAction::OpenMatch { path, byte_range } => {
+                                        SidebarAction::OpenSearchMatch { path, byte_range }
+                                    }
+                                    SearchAction::OpenFolder => SidebarAction::OpenFolder,
                                 });
                             }
                         }

@@ -282,6 +282,7 @@ impl MdApp {
                     Command::SidebarFiles,
                     Command::SidebarArticles,
                     Command::SidebarOutline,
+                    Command::SidebarSearch,
                 ] {
                     if self.menu_btn(ui, cmd) {
                         pending_cmd = Some(cmd);

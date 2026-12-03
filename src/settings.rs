@@ -30,6 +30,7 @@ pub enum SidebarTab {
     Files,
     Articles,
     Outline,
+    Search,
 }
 
 fn default_dark_theme() -> ThemeId {
@@ -476,5 +477,19 @@ mod tests {
         let json = serde_json::to_string(&custom).unwrap();
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.auto_backup_interval_secs, 120);
+    }
+
+    #[test]
+    fn sidebar_tab_search_roundtrips_and_preserves_legacy_variants() {
+        let legacy: Settings = serde_json::from_str(r#"{ "sidebar_tab": "Articles" }"#).unwrap();
+        assert_eq!(legacy.sidebar_tab, SidebarTab::Articles);
+
+        let search = Settings {
+            sidebar_tab: SidebarTab::Search,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&search).unwrap();
+        let loaded: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.sidebar_tab, SidebarTab::Search);
     }
 }

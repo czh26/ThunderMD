@@ -33,6 +33,7 @@ pub enum Command {
     SidebarFiles,
     SidebarArticles,
     SidebarOutline,
+    SidebarSearch,
     InlineCode,
     CodeBlock,
     CopyAsMarkdown,
@@ -84,6 +85,7 @@ impl Command {
         Self::SidebarFiles,
         Self::SidebarArticles,
         Self::SidebarOutline,
+        Self::SidebarSearch,
         Self::InlineCode,
         Self::CodeBlock,
         Self::CopyAsMarkdown,
@@ -135,6 +137,7 @@ impl Command {
             Self::SidebarFiles => "sidebar_files",
             Self::SidebarArticles => "sidebar_articles",
             Self::SidebarOutline => "sidebar_outline",
+            Self::SidebarSearch => "sidebar_search",
             Self::InlineCode => "inline_code",
             Self::CodeBlock => "code_block",
             Self::CopyAsMarkdown => "copy_as_markdown",
@@ -191,6 +194,7 @@ impl Command {
             Self::SidebarFiles => "侧边栏：文件树",
             Self::SidebarArticles => "侧边栏：文章列表",
             Self::SidebarOutline => "侧边栏：大纲",
+            Self::SidebarSearch => "侧边栏：搜索",
             Self::InlineCode => "行内代码",
             Self::CodeBlock => "代码块",
             Self::CopyAsMarkdown => "复制为 Markdown",
@@ -247,7 +251,11 @@ impl Command {
             | Self::FontBigger
             | Self::FontSmaller
             | Self::FontReset => "视图与字号",
-            Self::ToggleSidebar | Self::SidebarFiles | Self::SidebarArticles | Self::SidebarOutline => "侧边栏",
+            Self::ToggleSidebar
+            | Self::SidebarFiles
+            | Self::SidebarArticles
+            | Self::SidebarOutline
+            | Self::SidebarSearch => "侧边栏",
             Self::ToggleDayNight | Self::Theme01 | Self::Theme02 | Self::Theme03 | Self::Theme04 | Self::Theme05 => {
                 "外观与主题"
             }
@@ -289,6 +297,7 @@ impl Command {
             Self::SidebarFiles => ctrl_shift(Key::Num1),
             Self::SidebarArticles => ctrl_shift(Key::Num2),
             Self::SidebarOutline => ctrl_shift(Key::Num3),
+            Self::SidebarSearch => ctrl_shift(Key::F),
             Self::InlineCode => ctrl(Key::Backtick),
             Self::CodeBlock => ctrl_shift(Key::Backtick),
             Self::CopyAsHtml => ctrl_shift(Key::C),

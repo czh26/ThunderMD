@@ -333,6 +333,11 @@ impl MdApp {
                 self.settings.sidebar_open = true;
                 self.settings.sidebar_tab = SidebarTab::Outline;
             }
+            Command::SidebarSearch => {
+                self.settings.sidebar_open = true;
+                self.settings.sidebar_tab = SidebarTab::Search;
+                self.sidebar.search.focus_query = true;
+            }
             Command::FontBigger => self.adjust_font(ctx, Some(1.0)),
             Command::FontSmaller => self.adjust_font(ctx, Some(-1.0)),
             Command::FontReset => self.adjust_font(ctx, None),
