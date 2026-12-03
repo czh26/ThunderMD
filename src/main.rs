@@ -25,6 +25,7 @@ mod manual;
 mod markdown;
 mod media;
 mod preview;
+mod scroll_sync;
 mod settings;
 mod shortcuts_ui;
 mod sidebar;

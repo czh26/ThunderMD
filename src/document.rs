@@ -120,6 +120,10 @@ impl ParseCache {
         self.cached.as_ref().map(|(d, t)| (&**d, t, self.key))
     }
 
+    pub fn is_synced_with(&self, version: u64) -> bool {
+        self.cached.is_some() && self.last_version == version
+    }
+
     pub fn last_parse_ms(&self) -> f32 {
         self.last_parse_ms
     }
@@ -155,6 +159,7 @@ pub struct Document {
     pub pending_selection: Option<Range<usize>>,
     pub scroll_to_selection: bool,
     pub editor_top_byte: usize,
+    pub scroll_sync: crate::scroll_sync::ScrollSyncState,
     pub view_before_source: Option<ViewMode>,
 }
 
@@ -195,6 +200,7 @@ impl Document {
             pending_selection: None,
             scroll_to_selection: false,
             editor_top_byte: 0,
+            scroll_sync: crate::scroll_sync::ScrollSyncState::default(),
             view_before_source: None,
         }
     }
@@ -482,5 +488,40 @@ mod tests {
         assert!(doc.dirty);
         doc.refresh_dirty();
         assert!(doc.dirty);
+    }
+
+    #[test]
+    fn parse_cache_is_synced_with_detects_debounce_mismatch() {
+        let ctx = egui::Context::default();
+        let opts = ParseOptions {
+            sup_sub: false,
+            front_matter: false,
+        };
+        let mut doc = Document::from_file(PathBuf::from("debounce.md"), "# 标题\n\n正文\n".into());
+        assert!(!doc.parsed.is_synced_with(doc.version));
+
+        let immediate_cfg = ParseConfig {
+            theme: ThemeId::ZenHorizon,
+            font_size: 16.0,
+            line_height: 1.6,
+            para_spacing: 0.75,
+            opts: &opts,
+            immediate: true,
+        };
+        doc.ensure_parsed(&ctx, &immediate_cfg);
+        assert!(doc.parsed.is_synced_with(doc.version));
+
+        // 模拟编辑后处于 200ms 防抖期，非 immediate 解析不会提前覆盖缓存版本号
+        doc.text.push_str("新增内容\n");
+        doc.bump_version();
+        let debounced_cfg = ParseConfig {
+            immediate: false,
+            ..immediate_cfg
+        };
+        doc.ensure_parsed(&ctx, &debounced_cfg);
+        assert!(!doc.parsed.is_synced_with(doc.version));
+
+        doc.ensure_parsed(&ctx, &immediate_cfg);
+        assert!(doc.parsed.is_synced_with(doc.version));
     }
 }

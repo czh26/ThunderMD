@@ -44,6 +44,10 @@ fn default_auto_backup_interval_secs() -> u32 {
     30
 }
 
+fn default_split_ratio() -> f32 {
+    crate::scroll_sync::DEFAULT_SPLIT_RATIO
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -122,6 +126,12 @@ pub struct Settings {
     /// 自动备份间隔（秒），默认 30，设为 0 表示关闭
     #[serde(default = "default_auto_backup_interval_secs")]
     pub auto_backup_interval_secs: u32,
+    /// 分屏模式下编辑区与预览区同步滚动
+    #[serde(default = "default_true")]
+    pub sync_scroll: bool,
+    /// 分屏模式下左右栏宽度比例（编辑区占可用宽度比例）
+    #[serde(default = "default_split_ratio")]
+    pub split_ratio: f32,
 }
 
 impl Default for Settings {
@@ -166,6 +176,8 @@ impl Default for Settings {
             export_sanitize_raw_html: false,
             auto_reload_external: true,
             auto_backup_interval_secs: 30,
+            sync_scroll: true,
+            split_ratio: crate::scroll_sync::DEFAULT_SPLIT_RATIO,
         }
     }
 }
@@ -476,5 +488,26 @@ mod tests {
         let json = serde_json::to_string(&custom).unwrap();
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.auto_backup_interval_secs, 120);
+    }
+
+    #[test]
+    fn sync_scroll_and_split_ratio_default_and_roundtrip() {
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(empty.sync_scroll);
+        assert!((empty.split_ratio - 0.5).abs() < 1e-6);
+
+        let def = Settings::default();
+        assert!(def.sync_scroll);
+        assert!((def.split_ratio - 0.5).abs() < 1e-6);
+
+        let custom = Settings {
+            sync_scroll: false,
+            split_ratio: 0.35,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        let loaded: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!loaded.sync_scroll);
+        assert!((loaded.split_ratio - 0.35).abs() < 1e-6);
     }
 }

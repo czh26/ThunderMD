@@ -27,6 +27,18 @@ pub struct Actions {
     pub open_file: Option<PathBuf>,
 }
 
+#[derive(Default)]
+pub struct PreviewOutput {
+    pub actions: Actions,
+    pub scroll_y: f32,
+    pub max_scroll_y: f32,
+    pub user_scrolled: bool,
+    pub scroll_moved: bool,
+    pub programmatic_applied: bool,
+    pub had_pending_nav: bool,
+    pub layout_changed: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct PreviewOptions<'a> {
     pub base_dir: Option<&'a Path>,
@@ -55,9 +67,12 @@ pub struct PreviewState {
     heights_width: f32,
     block_hashes: Vec<u64>,
     heights: Vec<Option<f32>>,
+    cum_heights: Vec<f32>,
     height_by_hash: HashMap<u64, f32>,
     scroll_to: Option<String>,
     scroll_to_block: Option<usize>,
+    last_scroll_y: f32,
+    last_max_scroll_y: f32,
     pub top_block_idx: usize,
 }
 
@@ -348,10 +363,46 @@ impl PreviewState {
 
     pub fn invalidate_heights(&mut self) {
         self.heights.clear();
+        self.cum_heights.clear();
         self.height_by_hash.clear();
         self.has_layout = false;
     }
 
+    pub fn cum_heights(&self) -> &[f32] {
+        &self.cum_heights
+    }
+
+    pub fn has_pending_nav(&self) -> bool {
+        self.scroll_to.is_some() || self.scroll_to_block.is_some()
+    }
+
+    pub fn last_max_scroll_y(&self) -> f32 {
+        self.last_max_scroll_y
+    }
+
+    pub fn can_precompute_sync(
+        &self,
+        doc_key: u64,
+        th: &Theme,
+        code_line_numbers: bool,
+        ppp: f32,
+        block_count: usize,
+    ) -> bool {
+        self.has_layout
+            && self.doc_key == doc_key
+            && self.cum_heights.len() == block_count + 1
+            && self.heights.len() == block_count
+            && self.heights.iter().all(Option::is_some)
+            && self.style_key.theme_id == th.theme_id
+            && self.style_key.font_size_bits == th.size.to_bits()
+            && self.style_key.line_height_bits == th.line_height_factor.to_bits()
+            && self.style_key.para_spacing_bits == th.para_spacing.to_bits()
+            && self.style_key.code_line_numbers == code_line_numbers
+            && self.style_key.ppp_bits == ppp.to_bits()
+            && self.style_key.font_gen == crate::fonts::font_generation()
+    }
+
+    #[cfg(test)]
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -361,6 +412,20 @@ impl PreviewState {
         doc_key: u64,
         opts: PreviewOptions<'_>,
     ) -> Actions {
+        self.ui_synced(ui, uid, doc, th, doc_key, opts, None).actions
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn ui_synced(
+        &mut self,
+        ui: &mut egui::Ui,
+        uid: u64,
+        doc: &Doc,
+        th: &Theme,
+        doc_key: u64,
+        opts: PreviewOptions<'_>,
+        sync_y: Option<f32>,
+    ) -> PreviewOutput {
         let cur_style_key = PreviewStyleKey {
             theme_id: th.theme_id,
             font_size_bits: th.size.to_bits(),
@@ -371,6 +436,18 @@ impl PreviewState {
             font_gen: crate::fonts::font_generation(),
         };
 
+        let ctx = ui.ctx().clone();
+        let scroll_id = ui.make_persistent_id(("preview_scroll", uid));
+        let avail_rect = ui.available_rect_before_wrap();
+        let prev_state_y = egui::scroll_area::State::load(&ctx, scroll_id).map_or(0.0, |s| s.clamped_offset().y);
+        let prev_max_y = self.last_max_scroll_y;
+        let (wheel_over_preview, pointer_pressed_in_preview) = ctx.input(|i| {
+            let hovered = i.pointer.latest_pos().is_some_and(|p| avail_rect.contains(p));
+            let wheel = hovered && i.smooth_scroll_delta.y.abs() > 0.0;
+            let pressed = hovered && i.pointer.primary_pressed();
+            (wheel, pressed)
+        });
+
         let Self {
             doc_key: cached_doc_key,
             has_layout,
@@ -378,145 +455,196 @@ impl PreviewState {
             heights_width,
             block_hashes,
             heights,
+            cum_heights,
             height_by_hash,
             scroll_to,
             scroll_to_block,
+            last_scroll_y,
+            last_max_scroll_y,
             top_block_idx,
         } = self;
         let mut actions = Actions::default();
         let mut nav: Option<String> = None;
-        let force = scroll_to.is_some() || scroll_to_block.is_some();
+        let had_pending_nav = scroll_to.is_some() || scroll_to_block.is_some();
+        let force = had_pending_nav;
+        let apply_sync_y = if !had_pending_nav && !wheel_over_preview {
+            sync_y
+        } else {
+            None
+        };
         let mut first_visible: Option<usize> = None;
+        let mut layout_changed = false;
 
-        egui::ScrollArea::vertical()
+        let mut sa = egui::ScrollArea::vertical()
             .id_salt(("preview_scroll", uid))
-            .auto_shrink(false)
-            .show_viewport(ui, |ui, viewport| {
-                let origin = ui.max_rect().top();
-                egui::Frame::new()
-                    .inner_margin(egui::Margin {
-                        left: 22,
-                        right: 22,
-                        top: 12,
-                        bottom: 54,
-                    })
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                        let avail_w = ui.available_width();
-                        let width = if opts.max_content_width > 0.0 {
-                            avail_w.min(opts.max_content_width)
-                        } else {
-                            avail_w
-                        };
-                        let side_pad = ((avail_w - width) * 0.5).max(0.0);
-                        ui.horizontal(|ui| {
-                            if side_pad > 0.0 {
-                                ui.add_space(side_pad);
-                            }
-                            ui.vertical(|ui| {
-                                ui.set_width(width);
-                                if !*has_layout || *style_key != cur_style_key || (width - *heights_width).abs() > 0.5 {
-                                    height_by_hash.clear();
-                                    *style_key = cur_style_key;
-                                    *heights_width = width;
-                                    *has_layout = true;
-                                    *block_hashes = doc
-                                        .blocks
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, b)| hash_block(b, doc, i == 0))
-                                        .collect();
-                                    *heights = vec![None; doc.blocks.len()];
-                                    *cached_doc_key = doc_key;
-                                } else if *cached_doc_key != doc_key
-                                    || heights.len() != doc.blocks.len()
-                                    || block_hashes.len() != doc.blocks.len()
-                                {
-                                    let new_hashes: Vec<u64> = doc
-                                        .blocks
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, b)| hash_block(b, doc, i == 0))
-                                        .collect();
-                                    let mut new_heights = Vec::with_capacity(new_hashes.len());
-                                    for &h in &new_hashes {
-                                        new_heights.push(height_by_hash.get(&h).copied());
-                                    }
-                                    if height_by_hash.len() > new_hashes.len().saturating_mul(2).max(256) {
-                                        let keep: HashSet<u64> = new_hashes.iter().copied().collect();
-                                        height_by_hash.retain(|k, _| keep.contains(k));
-                                    }
-                                    *block_hashes = new_hashes;
-                                    *heights = new_heights;
-                                    *cached_doc_key = doc_key;
+            .auto_shrink(false);
+        if let Some(y) = apply_sync_y {
+            sa = sa.vertical_scroll_offset(y);
+        }
+
+        let sa_out = sa.show_viewport(ui, |ui, viewport| {
+            let origin = ui.max_rect().top();
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 22,
+                    right: 22,
+                    top: 12,
+                    bottom: 54,
+                })
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    let avail_w = ui.available_width();
+                    let width = if opts.max_content_width > 0.0 {
+                        avail_w.min(opts.max_content_width)
+                    } else {
+                        avail_w
+                    };
+                    let side_pad = ((avail_w - width) * 0.5).max(0.0);
+                    ui.horizontal(|ui| {
+                        if side_pad > 0.0 {
+                            ui.add_space(side_pad);
+                        }
+                        ui.vertical(|ui| {
+                            ui.set_width(width);
+                            if !*has_layout || *style_key != cur_style_key || (width - *heights_width).abs() > 0.5 {
+                                layout_changed = true;
+                                height_by_hash.clear();
+                                *style_key = cur_style_key;
+                                *heights_width = width;
+                                *has_layout = true;
+                                *block_hashes = doc
+                                    .blocks
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, b)| hash_block(b, doc, i == 0))
+                                    .collect();
+                                *heights = vec![None; doc.blocks.len()];
+                                *cached_doc_key = doc_key;
+                            } else if *cached_doc_key != doc_key
+                                || heights.len() != doc.blocks.len()
+                                || block_hashes.len() != doc.blocks.len()
+                            {
+                                layout_changed = true;
+                                let new_hashes: Vec<u64> = doc
+                                    .blocks
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, b)| hash_block(b, doc, i == 0))
+                                    .collect();
+                                let mut new_heights = Vec::with_capacity(new_hashes.len());
+                                for &h in &new_hashes {
+                                    new_heights.push(height_by_hash.get(&h).copied());
                                 }
-                                let mut rcx = Rcx {
-                                    th,
-                                    doc,
-                                    doc_uid: uid,
-                                    block_idx: 0,
-                                    scroll_sub_idx: 0,
-                                    scroll_to,
-                                    nav: &mut nav,
-                                    actions: &mut actions,
-                                    base_dir: opts.base_dir,
-                                    list_depth: 0,
-                                    code_line_numbers: opts.code_line_numbers,
-                                    align: None,
-                                    allow_local_open: opts.allow_local_open,
-                                    pending_images: opts.pending_images,
-                                };
-                                for (i, block) in doc.blocks.iter().enumerate() {
-                                    let y = ui.cursor().top() - origin;
-                                    if !force
-                                        && let Some(h) = heights[i]
-                                        && (y + h < viewport.top() - 600.0 || y > viewport.bottom() + 600.0)
-                                    {
-                                        ui.allocate_space(vec2(width, h));
-                                        if first_visible.is_none() && y + h >= viewport.top() {
-                                            first_visible = Some(i);
-                                        }
-                                        continue;
-                                    }
-                                    let start = ui.cursor().top();
-                                    rcx.block_idx = i;
-                                    rcx.scroll_sub_idx = 0;
-                                    render_block(ui, block, &mut rcx, i == 0);
-                                    let end = ui.cursor().top();
-                                    let measured = end - start;
-                                    heights[i] = Some(measured);
-                                    height_by_hash.insert(block_hashes[i], measured);
-                                    if first_visible.is_none() && (end - origin) >= viewport.top() {
+                                if height_by_hash.len() > new_hashes.len().saturating_mul(2).max(256) {
+                                    let keep: HashSet<u64> = new_hashes.iter().copied().collect();
+                                    height_by_hash.retain(|k, _| keep.contains(k));
+                                }
+                                *block_hashes = new_hashes;
+                                *heights = new_heights;
+                                *cached_doc_key = doc_key;
+                            }
+                            let mut rcx = Rcx {
+                                th,
+                                doc,
+                                doc_uid: uid,
+                                block_idx: 0,
+                                scroll_sub_idx: 0,
+                                scroll_to,
+                                nav: &mut nav,
+                                actions: &mut actions,
+                                base_dir: opts.base_dir,
+                                list_depth: 0,
+                                code_line_numbers: opts.code_line_numbers,
+                                align: None,
+                                allow_local_open: opts.allow_local_open,
+                                pending_images: opts.pending_images,
+                            };
+                            for (i, block) in doc.blocks.iter().enumerate() {
+                                let y = ui.cursor().top() - origin;
+                                if !force
+                                    && let Some(h) = heights[i]
+                                    && (y + h < viewport.top() - 600.0 || y > viewport.bottom() + 600.0)
+                                {
+                                    ui.allocate_space(vec2(width, h));
+                                    if first_visible.is_none() && y + h >= viewport.top() {
                                         first_visible = Some(i);
                                     }
-                                    if *scroll_to_block == Some(i) {
-                                        let rect = Rect::from_x_y_ranges(
-                                            ui.max_rect().x_range(),
-                                            start..=end.max(start + 1.0),
-                                        );
-                                        ui.scroll_to_rect(rect, Some(Align::TOP));
-                                        *scroll_to_block = None;
-                                    }
+                                    continue;
                                 }
-                                rcx.block_idx = doc.blocks.len();
+                                let start = ui.cursor().top();
+                                rcx.block_idx = i;
                                 rcx.scroll_sub_idx = 0;
-                                render_footnotes(ui, &mut rcx);
-                                // 完整渲染过一遍后，找不到的锚点 / 块直接丢弃
-                                *rcx.scroll_to = None;
-                                *scroll_to_block = None;
-                            });
+                                render_block(ui, block, &mut rcx, i == 0);
+                                let end = ui.cursor().top();
+                                let measured = end - start;
+                                if heights[i].is_none_or(|old| (old - measured).abs() > 0.5) {
+                                    layout_changed = true;
+                                }
+                                heights[i] = Some(measured);
+                                height_by_hash.insert(block_hashes[i], measured);
+                                if first_visible.is_none() && (end - origin) >= viewport.top() {
+                                    first_visible = Some(i);
+                                }
+                                if *scroll_to_block == Some(i) {
+                                    let rect =
+                                        Rect::from_x_y_ranges(ui.max_rect().x_range(), start..=end.max(start + 1.0));
+                                    ui.scroll_to_rect(rect, Some(Align::TOP));
+                                    *scroll_to_block = None;
+                                }
+                            }
+                            rcx.block_idx = doc.blocks.len();
+                            rcx.scroll_sub_idx = 0;
+                            render_footnotes(ui, &mut rcx);
+                            // 完整渲染过一遍后，找不到的锚点 / 块直接丢弃
+                            *rcx.scroll_to = None;
+                            *scroll_to_block = None;
                         });
                     });
-            });
+                });
+        });
 
-        if let Some(idx) = first_visible {
+        let new_prev_y = sa_out.state.clamped_offset().y;
+        let new_max_y = (sa_out.content_size.y - sa_out.inner_rect.height()).max(0.0);
+        crate::scroll_sync::fill_cumulative_heights(
+            heights,
+            th.line_height(),
+            crate::scroll_sync::PREVIEW_TOP_MARGIN,
+            cum_heights,
+        );
+
+        if (new_prev_y - prev_state_y).abs() > 0.25 || apply_sync_y.is_some() {
+            if let Some(pos) = crate::scroll_sync::block_pos_from_preview_y(new_prev_y, cum_heights) {
+                *top_block_idx = pos.index;
+            }
+        } else if let Some(idx) = first_visible {
             *top_block_idx = idx;
         }
+
+        let dragging_sb = ctx.dragged_id().is_some_and(|did| did == sa_out.id.with(1usize));
+        let scroll_delta = (new_prev_y - *last_scroll_y).abs();
+        let clamped_by_shrink = new_max_y < prev_max_y - 0.5 && (new_prev_y - new_max_y).abs() < 0.5;
+        let scroll_moved = apply_sync_y.is_none() && scroll_delta > 0.25 && !clamped_by_shrink;
+        let user_scrolled =
+            wheel_over_preview || dragging_sb || had_pending_nav || (pointer_pressed_in_preview && scroll_moved);
+
+        *last_scroll_y = new_prev_y;
+        *last_max_scroll_y = new_max_y;
+
         if let Some(a) = nav {
             self.scroll_to = Some(a);
-            ui.ctx().request_repaint();
+            ctx.request_repaint();
         }
-        actions
+
+        PreviewOutput {
+            actions,
+            scroll_y: new_prev_y,
+            max_scroll_y: new_max_y,
+            user_scrolled,
+            scroll_moved,
+            programmatic_applied: apply_sync_y.is_some(),
+            had_pending_nav,
+            layout_changed,
+        }
     }
 }
 
@@ -1809,5 +1937,76 @@ mod tests {
         assert!(ready, "image texture did not become Ready within 5s");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ui_synced_programmatic_scroll_does_not_mark_user_scrolled() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+
+        let mut body = String::new();
+        for i in 0..80 {
+            body.push_str(&format!("## 章节 {i}\n\n第 {i} 段用于测试预览区同步滚动。\n\n"));
+        }
+        let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
+        let opts = ParseOptions {
+            sup_sub: false,
+            front_matter: false,
+        };
+        let parsed = markdown::parse(&body, &th, &opts);
+        let mut preview = PreviewState::default();
+        let po = PreviewOptions {
+            base_dir: None,
+            code_line_numbers: true,
+            max_content_width: 0.0,
+            allow_local_open: true,
+            pending_images: None,
+        };
+
+        let mut run = |sync_y: Option<f32>, events: Vec<egui::Event>| -> PreviewOutput {
+            let mut pout = PreviewOutput::default();
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(480.0, 360.0))),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    pout = preview.ui_synced(ui, 88, &parsed, &th, 1, po, sync_y);
+                });
+            });
+            out.textures_delta.clear();
+            pout
+        };
+
+        let init = run(None, Vec::new());
+        assert!(init.max_scroll_y > 500.0);
+        assert!(!init.user_scrolled);
+
+        let prog = run(Some(320.0), Vec::new());
+        assert!(prog.programmatic_applied);
+        assert!(
+            !prog.user_scrolled,
+            "programmatic scroll must not trigger user_scrolled"
+        );
+        assert!((prog.scroll_y - 320.0).abs() < 1.0);
+
+        let wheel = run(
+            None,
+            vec![
+                egui::Event::PointerMoved(pos2(200.0, 180.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -60.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(wheel.user_scrolled);
+        assert!(wheel.scroll_y > 320.0);
     }
 }

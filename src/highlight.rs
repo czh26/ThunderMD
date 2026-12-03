@@ -80,6 +80,10 @@ pub struct FindOverlay<'a> {
 }
 
 impl Highlighter {
+    pub fn cached_galley(&self) -> Option<&Arc<Galley>> {
+        self.galley_cache.as_ref().map(|(_, g)| g)
+    }
+
     fn highlight_inner(
         &mut self,
         version: u64,
