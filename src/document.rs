@@ -89,6 +89,7 @@ impl ParseCache {
             cfg.para_spacing.to_bits(),
             cfg.opts.sup_sub,
             cfg.opts.front_matter,
+            cfg.opts.math,
         )
             .hash(&mut h);
         let key = h.finish();
@@ -496,6 +497,7 @@ mod tests {
         let opts = ParseOptions {
             sup_sub: false,
             front_matter: false,
+            math: true,
         };
         let mut doc = Document::from_file(PathBuf::from("debounce.md"), "# 标题\n\n正文\n".into());
         assert!(!doc.parsed.is_synced_with(doc.version));

@@ -33,6 +33,13 @@ pub enum SidebarTab {
     Outline,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum ExportMathMode {
+    #[default]
+    KatexCdn,
+    RawSource,
+}
+
 fn default_dark_theme() -> ThemeId {
     ThemeId::CarbonGold
 }
@@ -77,6 +84,9 @@ pub struct Settings {
     pub ui_zoom: f32,
     /// 上标 ^x^ / 下标 ~x~ 语法（开启后单个 ~ 不再表示删除线）
     pub sup_sub: bool,
+    /// 数学公式 $...$ / $$...$$ 语法（默认开启）
+    #[serde(default = "default_true")]
+    pub math: bool,
     /// 预览中显示 YAML Front Matter
     pub front_matter: bool,
     /// 启动时恢复上次打开的文件标签
@@ -127,6 +137,9 @@ pub struct Settings {
     /// 导出 HTML 时过滤文档中的原始 HTML 危险标签、事件属性与不安全链接（默认关闭）
     #[serde(default)]
     pub export_sanitize_raw_html: bool,
+    /// 导出 HTML 时的数学公式渲染方式（默认 KaTeX CDN）
+    #[serde(default)]
+    pub export_math_mode: ExportMathMode,
     /// 外部程序修改当前文件且文档无未保存修改时自动重新加载（默认开启）
     #[serde(default = "default_true")]
     pub auto_reload_external: bool,
@@ -159,6 +172,7 @@ impl Default for Settings {
             max_content_width: 0.0,
             ui_zoom: 1.0,
             sup_sub: false,
+            math: true,
             front_matter: true,
             restore_tabs: true,
             single_instance: true,
@@ -183,6 +197,7 @@ impl Default for Settings {
             export_follow_theme: true,
             export_embed_images: false,
             export_sanitize_raw_html: false,
+            export_math_mode: ExportMathMode::KatexCdn,
             auto_reload_external: true,
             auto_backup_interval_secs: 30,
             sync_scroll: true,
@@ -458,11 +473,15 @@ mod tests {
         assert!(empty.export_follow_theme);
         assert!(!empty.export_embed_images);
         assert!(!empty.export_sanitize_raw_html);
+        assert!(empty.math);
+        assert_eq!(empty.export_math_mode, ExportMathMode::KatexCdn);
 
         let custom = Settings {
             export_follow_theme: false,
             export_embed_images: true,
             export_sanitize_raw_html: true,
+            math: false,
+            export_math_mode: ExportMathMode::RawSource,
             ..Default::default()
         };
         let json = serde_json::to_string(&custom).unwrap();
@@ -470,6 +489,8 @@ mod tests {
         assert!(!loaded.export_follow_theme);
         assert!(loaded.export_embed_images);
         assert!(loaded.export_sanitize_raw_html);
+        assert!(!loaded.math);
+        assert_eq!(loaded.export_math_mode, ExportMathMode::RawSource);
     }
 
     #[test]

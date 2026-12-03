@@ -700,6 +700,10 @@ pub struct PreviewPalette {
     pub code: Color32,
     pub code_bg: Color32,
     pub code_border: Color32,
+    pub math_fg: Color32,
+    pub math_bg: Color32,
+    pub math_block_bg: Color32,
+    pub math_block_border: Color32,
     pub callout_bg: Color32,
     pub mark_bg: Color32,
     pub mark_fg: Color32,
@@ -1058,6 +1062,10 @@ const ZEN_HORIZON: ThemeSpec = {
             code: hex(0x9A3412),
             code_bg: callout,
             code_border: border,
+            math_fg: mix(text, alerts.note, 22, 100),
+            math_bg: mix(canvas, alerts.note, 9, 100),
+            math_block_bg: mix(surface, alerts.note, 5, 100),
+            math_block_border: mix(split_dot, alerts.note, 28, 100),
             callout_bg: callout,
             mark_bg: hex(0xFEF08A),
             mark_fg: text,
@@ -1316,6 +1324,10 @@ const SCARLET_STREAK: ThemeSpec = {
             code: hex(0xB91C1C),
             code_bg,
             code_border: hex(0xE2E8F0),
+            math_fg: mix(text, alerts.important, 22, 100),
+            math_bg: mix(canvas, alerts.important, 8, 100),
+            math_block_bg: mix(canvas, alerts.important, 4, 100),
+            math_block_border: mix(border, alerts.important, 26, 100),
             callout_bg: callout,
             mark_bg: hex(0xFEF08A),
             mark_fg: text,
@@ -1580,6 +1592,10 @@ const ATELIER_CONTRAST: ThemeSpec = {
             code: hex(0x9A3412),
             code_bg,
             code_border: split_line,
+            math_fg: mix(text, alerts.note, 22, 100),
+            math_bg: mix(page_bg, alerts.note, 9, 100),
+            math_block_bg: mix(hex(0xFFFFFF), alerts.note, 4, 100),
+            math_block_border: mix(split_line, alerts.note, 28, 100),
             callout_bg: code_bg,
             mark_bg: hex(0xFDE68A),
             mark_fg: text,
@@ -1832,6 +1848,10 @@ const CARBON_GOLD: ThemeSpec = {
             code: accent2,
             code_bg: chrome,
             code_border: border,
+            math_fg: mix(text, alerts.note, 28, 100),
+            math_bg: mix(canvas, alerts.note, 14, 100),
+            math_block_bg: mix(chrome, alerts.note, 9, 100),
+            math_block_border: mix(border, alerts.note, 34, 100),
             callout_bg: chrome,
             mark_bg: hex(0x5B470B),
             mark_fg: hex(0xFFFDF8),
@@ -2096,6 +2116,10 @@ const TITANIUM_GLASS: ThemeSpec = {
             code: hex(0xE5E5EA),
             code_bg: glass_card,
             code_border: rim_stroke,
+            math_fg: accent,
+            math_bg: mix(glass_plate, active_pill, 55, 100),
+            math_block_bg: mix(chassis, glass_plate, 60, 100),
+            math_block_border: alpha(accent, 52),
             callout_bg: glass_card,
             mark_bg: hex(0x48484F),
             mark_fg: accent,
@@ -2693,6 +2717,18 @@ mod tests {
 
             assert!(body_canvas >= 4.5, "{id:?} body/canvas {body_canvas:.2}");
             assert!(body_code >= 4.5, "{id:?} body/code {body_code:.2}");
+            let math_inline = contrast_ratio(s.preview.math_fg, s.preview.math_bg);
+            let math_block = contrast_ratio(s.preview.math_fg, s.preview.math_block_bg);
+            assert!(math_inline >= 4.5, "{id:?} math_fg/math_bg {math_inline:.2}");
+            assert!(math_block >= 4.5, "{id:?} math_fg/math_block_bg {math_block:.2}");
+            assert_ne!(
+                s.preview.math_bg, s.preview.code_bg,
+                "{id:?} math_bg must differ from code_bg"
+            );
+            assert_ne!(
+                s.preview.math_block_bg, s.preview.code_bg,
+                "{id:?} math_block_bg must differ from code_bg"
+            );
             assert!(muted_canvas >= 3.0, "{id:?} muted/canvas {muted_canvas:.2}");
             assert!(sel_ratio >= 4.5, "{id:?} selection {sel_ratio:.2}");
             assert!(sidebar_body >= 4.5, "{id:?} sidebar body {sidebar_body:.2}");

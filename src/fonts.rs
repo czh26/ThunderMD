@@ -279,7 +279,9 @@ pub fn start_scan(ctx: egui::Context) -> mpsc::Receiver<FontCatalog> {
 }
 
 pub fn setup(ctx: &egui::Context) {
-    apply_choice(ctx, None, &FontChoice::default());
+    static DEFAULT_FONTS: std::sync::OnceLock<FontDefinitions> = std::sync::OnceLock::new();
+    let fonts = DEFAULT_FONTS.get_or_init(|| build_fonts(None, &FontChoice::default()));
+    ctx.set_fonts(fonts.clone());
 }
 
 const MAX_SYNC_BLOB_BYTES: usize = 8 * 1024 * 1024;
@@ -599,6 +601,12 @@ fn cjk_for_mid(
 }
 
 pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: &FontChoice) {
+    let fonts = build_fonts(catalog, choice);
+    ctx.set_fonts(fonts);
+    FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+fn build_fonts(catalog: Option<&FontCatalog>, choice: &FontChoice) -> FontDefinitions {
     let win_dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let dir = PathBuf::from(win_dir).join("Fonts");
     let mut fonts = FontDefinitions::default();
@@ -725,6 +733,15 @@ pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: 
         cjk_metrics,
     );
 
+    let (math_font, math_eff_m) = load_default(
+        &mut fonts,
+        &mut caches,
+        &dir,
+        "math-serif",
+        &["times.ttf", "georgia.ttf", "simsun.ttc"],
+        cjk_metrics,
+    );
+
     let cjk_prop = cjk_for_mid(
         &mut fonts,
         "cjk-prop",
@@ -761,6 +778,15 @@ pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: 
         cjk_blob.as_ref(),
         cjk_metrics,
     );
+    let cjk_math = cjk_for_mid(
+        &mut fonts,
+        "cjk-math",
+        math_eff_m,
+        math_eff_m.map(VerticalMetrics::mid_factor),
+        &cjk,
+        cjk_blob.as_ref(),
+        cjk_metrics,
+    );
 
     let defaults_prop = fonts
         .families
@@ -787,15 +813,16 @@ pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: 
     let monospace = build(&[&mono_code, &cjk_mono], &defaults_mono);
     let editor_family = build(&[&editor_font, &cjk_editor], &defaults_mono);
     let code = build(&[&code_inline, &cjk_inline], &defaults_mono);
+    let math = build(&[&math_font, &cjk_math, &ui_regular, &cjk_prop], &defaults_prop);
 
     fonts.families.insert(FontFamily::Proportional, prop);
     fonts.families.insert(FontFamily::Name("bold".into()), bold);
     fonts.families.insert(FontFamily::Name("editor".into()), editor_family);
     fonts.families.insert(FontFamily::Monospace, monospace);
     fonts.families.insert(FontFamily::Name("code".into()), code);
+    fonts.families.insert(FontFamily::Name("math".into()), math);
 
-    ctx.set_fonts(fonts);
-    FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
+    fonts
 }
 
 #[cfg(test)]
@@ -948,6 +975,7 @@ mod tests {
             &crate::markdown::ParseOptions {
                 sup_sub: false,
                 front_matter: false,
+                math: true,
             },
         );
         let crate::markdown::Block::Paragraph(inl) = &doc.blocks[0] else {

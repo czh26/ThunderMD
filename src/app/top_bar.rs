@@ -385,6 +385,7 @@ impl MdApp {
                     ui.label(egui::RichText::new("Markdown 扩展语法").strong());
                     ui.checkbox(&mut self.settings.sup_sub, "上标 / 下标（^上标^、~下标~）")
                         .on_hover_text("开启后单个 ~ 表示下标，删除线请使用 ~~文本~~");
+                    ui.checkbox(&mut self.settings.math, "数学公式 $…$");
                     ui.checkbox(&mut self.settings.front_matter, "预览中显示 YAML Front Matter");
                     ui.checkbox(&mut self.settings.code_line_numbers, "代码块显示行号");
                     ui.separator();

@@ -495,7 +495,8 @@ impl MdApp {
             Command::CopyAsHtml => {
                 let doc = self.doc();
                 let md = editor::selected_text(ctx, doc).unwrap_or_else(|| doc.text.clone());
-                let html = crate::export::to_html_fragment(&md, doc.base_dir(), self.settings.sup_sub);
+                let html =
+                    crate::export::to_html_fragment(&md, doc.base_dir(), self.settings.sup_sub, self.settings.math);
                 if let Err(e) = crate::clipboard::set_html(&html, &md) {
                     self.error = Some(e);
                 }
@@ -924,6 +925,7 @@ mod tests {
             &ParseOptions {
                 sup_sub: false,
                 front_matter: false,
+                math: false,
             },
         );
         let kw_start = md.find("目标关键词").unwrap();

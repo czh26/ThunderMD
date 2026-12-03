@@ -345,6 +345,7 @@ mod tests {
         let opts = ParseOptions {
             sup_sub: false,
             front_matter: true,
+            math: true,
         };
 
         let t0 = Instant::now();

@@ -355,6 +355,7 @@ impl MdApp {
         ParseOptions {
             sup_sub: self.settings.sup_sub,
             front_matter: self.settings.front_matter,
+            math: self.settings.math,
         }
     }
 

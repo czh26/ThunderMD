@@ -4,6 +4,7 @@ mod app;
 mod assets;
 mod backup;
 mod clipboard;
+mod code_highlight;
 mod commands;
 mod convert;
 mod dialog;

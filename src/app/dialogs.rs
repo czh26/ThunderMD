@@ -4,7 +4,7 @@ use super::{AfterSaveAction, MdApp, NoticeKind};
 use crate::backup::{self, DiskComparison};
 use crate::dialog;
 use crate::encoding::TextEncoding;
-use crate::settings::Settings;
+use crate::settings::{ExportMathMode, Settings};
 use crate::stats;
 use crate::theme::{self, CHROME, STATUS_BAR_H, ThemeId};
 use crate::window_frame;
@@ -526,6 +526,8 @@ impl MdApp {
             sanitize_raw_html: self.settings.export_sanitize_raw_html,
             base_dir: doc.base_dir().map(Path::to_path_buf),
             sup_sub: self.settings.sup_sub,
+            math: self.settings.math,
+            math_mode: self.settings.export_math_mode,
             fallback_title: stem,
         };
         self.jobs.spawn(ctx.clone(), move || {
@@ -570,6 +572,28 @@ impl MdApp {
                 ui.label(egui::RichText::new("安全过滤").strong());
                 ui.checkbox(&mut self.settings.export_sanitize_raw_html, "过滤文档中的原始 HTML")
                     .on_hover_text("开启后在导出时移除 <script>、<iframe>、<svg> 等危险标签、on* 事件属性及不安全链接，并在导出提示中列出被移除项；默认关闭以保留存量文档中的合法内嵌 HTML。");
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("公式渲染").strong());
+                ui.horizontal(|ui| {
+                    ui.radio_value(
+                        &mut self.settings.export_math_mode,
+                        ExportMathMode::KatexCdn,
+                        "KaTeX（CDN）",
+                    );
+                    ui.radio_value(
+                        &mut self.settings.export_math_mode,
+                        ExportMathMode::RawSource,
+                        "不渲染（保留源码）",
+                    );
+                });
+                if self.settings.export_embed_images && self.settings.export_math_mode == ExportMathMode::KatexCdn {
+                    let spec = theme::current(ctx);
+                    ui.label(
+                        egui::RichText::new("提示：当前已开启图片离线内嵌，但 KaTeX（CDN）公式渲染仍需联网加载。")
+                            .small()
+                            .color(spec.semantic.warn),
+                    );
+                }
                 ui.add_space(10.0);
                 ui.separator();
                 ui.horizontal(|ui| {
