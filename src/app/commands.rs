@@ -7,6 +7,7 @@ use crate::document::{Document, ParseConfig};
 use crate::editor;
 use crate::find;
 use crate::manual::{self, InsertMode};
+use crate::palette::{CommandCandidateInput, PaletteAction};
 use crate::settings::{SidebarTab, ViewMode};
 use crate::theme::{self, ThemeId};
 use crate::winutil;
@@ -14,7 +15,28 @@ use eframe::egui::{
     self,
     text::{CCursor, CCursorRange},
 };
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+/// 根据源码字节范围在 `block_ranges` 中查找对应的顶层块索引。
+pub(crate) fn block_index_for_byte_range(block_ranges: &[Range<usize>], target: &Range<usize>) -> Option<usize> {
+    if block_ranges.is_empty() {
+        return None;
+    }
+    if let Some(idx) = block_ranges
+        .iter()
+        .position(|r| r.start <= target.start && target.start < r.end)
+    {
+        return Some(idx);
+    }
+    if let Some(idx) = block_ranges
+        .iter()
+        .position(|r| r.start < target.end && target.start < r.end)
+    {
+        return Some(idx);
+    }
+    block_ranges.iter().rposition(|r| r.start <= target.start).or(Some(0))
+}
 
 impl MdApp {
     pub(super) fn set_theme(&mut self, ctx: &egui::Context, id: ThemeId) {
@@ -102,10 +124,34 @@ impl MdApp {
         }
     }
 
-    fn open_find(&mut self, ctx: &egui::Context, replace: bool) {
-        if self.settings.mode == ViewMode::Preview {
-            self.settings.mode = ViewMode::Split;
+    pub(super) fn sync_preview_to_find_match(&mut self, ctx: &egui::Context, target: Range<usize>) {
+        if self.doc().is_special() {
+            return;
         }
+        let theme = self.settings.theme;
+        let font_size = self.settings.preview_font_size;
+        let line_height = self.settings.line_height;
+        let para_spacing = self.settings.paragraph_spacing;
+        let opts = self.parse_opts();
+        let doc = self.doc_mut();
+        let cfg = ParseConfig {
+            theme,
+            font_size,
+            line_height,
+            para_spacing,
+            opts: &opts,
+            immediate: true,
+        };
+        doc.ensure_parsed(ctx, &cfg);
+        if let Some((parsed, _, _)) = doc.parsed.get()
+            && let Some(block_idx) = block_index_for_byte_range(&parsed.block_ranges, &target)
+        {
+            doc.preview.scroll_to_block(block_idx);
+        }
+    }
+
+    fn open_find(&mut self, ctx: &egui::Context, replace: bool) {
+        let preview_mode = self.settings.mode == ViewMode::Preview;
         let sel = editor::current_selection_chars(ctx, self.doc().uid, &self.doc().text);
         let doc = self.doc_mut();
         if sel.start < sel.end {
@@ -123,6 +169,10 @@ impl MdApp {
         }
         doc.find.focus_query = true;
         doc.find.ensure_updated(ctx, &doc.text, doc.version, true);
+        let preview_range = preview_mode.then(|| doc.find.current_range()).flatten();
+        if let Some(r) = preview_range {
+            self.sync_preview_to_find_match(ctx, r);
+        }
     }
 
     fn open_goto_line(&mut self) {
@@ -139,24 +189,33 @@ impl MdApp {
     }
 
     fn step_find(&mut self, ctx: &egui::Context, forward: bool) {
-        if self.settings.mode == ViewMode::Preview {
-            self.settings.mode = ViewMode::Split;
-        }
+        let preview_mode = self.settings.mode == ViewMode::Preview;
         let doc = self.doc_mut();
         if !doc.find.open {
             doc.find.open = true;
             doc.find.focus_query = true;
             doc.find.ensure_updated(ctx, &doc.text, doc.version, true);
+            let preview_range = preview_mode.then(|| doc.find.current_range()).flatten();
+            if let Some(r) = preview_range {
+                self.sync_preview_to_find_match(ctx, r);
+            }
             return;
         }
         doc.find.ensure_updated(ctx, &doc.text, doc.version, true);
         if let Some(r) = doc.find.step(forward) {
-            doc.pending_selection = Some(r);
-            doc.scroll_to_selection = true;
+            if preview_mode {
+                self.sync_preview_to_find_match(ctx, r);
+            } else {
+                doc.pending_selection = Some(r);
+                doc.scroll_to_selection = true;
+            }
         }
     }
 
     pub(super) fn replace_current(&mut self, ctx: &egui::Context) {
+        if self.settings.mode == ViewMode::Preview {
+            return;
+        }
         let doc = self.doc_mut();
         doc.find.ensure_updated(ctx, &doc.text, doc.version, true);
         let Some(range) = doc.find.current_range() else { return };
@@ -182,6 +241,9 @@ impl MdApp {
     }
 
     pub(super) fn replace_all(&mut self, ctx: &egui::Context) {
+        if self.settings.mode == ViewMode::Preview {
+            return;
+        }
         let doc = self.doc_mut();
         doc.find.ensure_updated(ctx, &doc.text, doc.version, true);
         if doc.find.matches.is_empty() {
@@ -300,9 +362,34 @@ impl MdApp {
         ctx.memory_mut(|m| m.request_focus(ed_id));
     }
 
+    pub(super) fn command_availability(&self, cmd: Command) -> (bool, Option<&'static str>) {
+        if self.doc().is_special() && !cmd.enabled_on_manual() {
+            return (false, Some("当前页面不可用"));
+        }
+        match cmd {
+            Command::ReopenClosedTab if self.closed_stack.is_empty() => (false, Some("暂无已关闭标签")),
+            Command::NextTab | Command::PrevTab if self.docs.len() <= 1 => (false, Some("仅有一个标签页")),
+            Command::PastePlain => {
+                if self.settings.mode == ViewMode::Preview {
+                    (false, Some("预览模式不可编辑"))
+                } else {
+                    (true, None)
+                }
+            }
+            Command::GotoLine if self.settings.mode == ViewMode::Preview => (false, Some("预览模式不可跳转编辑区行")),
+            Command::Save if self.doc().path.is_none() && !self.doc().dirty && self.doc().text.is_empty() => {
+                (false, Some("空白未修改"))
+            }
+            _ => (true, None),
+        }
+    }
+
     pub fn run_command(&mut self, ctx: &egui::Context, cmd: Command) {
         if self.doc().is_special() && !cmd.enabled_on_manual() {
             return;
+        }
+        if !matches!(cmd, Command::CommandPalette | Command::QuickOpen) {
+            self.settings.record_recent_command(cmd.id());
         }
         match cmd {
             Command::NewTab | Command::New => self.new_tab(ctx),
@@ -446,6 +533,141 @@ impl MdApp {
             }
             Command::OpenWelcome => self.open_welcome(),
             Command::OpenManual => self.open_manual(),
+            Command::CommandPalette => {
+                self.settings_open = false;
+                self.shortcuts_ui.open = false;
+                self.palette.open_commands();
+            }
+            Command::QuickOpen => {
+                self.settings_open = false;
+                self.shortcuts_ui.open = false;
+                self.sync_palette_workspace(ctx);
+                self.palette.open_files();
+            }
+        }
+    }
+
+    fn restore_editor_focus(&self, ctx: &egui::Context) {
+        if !self.doc().is_special() && self.settings.mode != ViewMode::Preview {
+            let ed_id = editor::editor_id(self.doc().uid);
+            ctx.memory_mut(|m| m.request_focus(ed_id));
+        }
+    }
+
+    pub(super) fn sync_palette_workspace(&mut self, ctx: &egui::Context) {
+        let ws_root = self
+            .settings
+            .workspace_folder
+            .as_deref()
+            .or_else(|| self.sidebar.watch_root())
+            .or_else(|| self.doc().base_dir())
+            .map(winutil::clean_path);
+        let (complete, cached) = if let Some(root) = ws_root.as_deref() {
+            if self.sidebar.articles.is_scan_complete_for(root) {
+                (true, self.sidebar.articles.cached_paths(root))
+            } else {
+                let mut combined = self.sidebar.articles.cached_paths(root);
+                combined.extend(self.sidebar.files.cached_markdown_paths(root));
+                (false, combined)
+            }
+        } else {
+            (true, Vec::new())
+        };
+        self.palette
+            .sync_workspace_files(ctx, ws_root.as_deref(), complete, cached);
+    }
+
+    pub(super) fn palette_ui(&mut self, ctx: &egui::Context) {
+        if !self.palette.open {
+            return;
+        }
+        let blocking_overlay = self.confirm.is_some()
+            || self.error.is_some()
+            || self.export_dialog_open
+            || self.table_dialog_open
+            || self.goto_line_open
+            || self.recovery_dialog_open
+            || !self.pending_decode_fallback.is_empty()
+            || !self.pending_large_file_confirm.is_empty()
+            || self.pending_utf8_save.is_some()
+            || self.pending_overwrite_save.is_some();
+        if blocking_overlay {
+            return;
+        }
+
+        let command_inputs: Vec<CommandCandidateInput> = Command::ALL
+            .iter()
+            .copied()
+            .map(|cmd| {
+                let (executable, disabled_reason) = self.command_availability(cmd);
+                CommandCandidateInput {
+                    cmd,
+                    executable,
+                    disabled_reason,
+                }
+            })
+            .collect();
+        let open_docs: Vec<(PathBuf, bool)> = self
+            .docs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| d.path.clone().map(|p| (p, i == self.active)))
+            .collect();
+        let ws_root = self
+            .settings
+            .workspace_folder
+            .as_deref()
+            .or_else(|| self.sidebar.watch_root())
+            .or_else(|| self.doc().base_dir())
+            .map(winutil::clean_path);
+
+        let Some(action) = self.palette.show(
+            ctx,
+            &self.keymap,
+            &self.settings.recent_commands,
+            &command_inputs,
+            &self.settings.recent_files,
+            &open_docs,
+            ws_root.as_deref(),
+        ) else {
+            return;
+        };
+
+        match action {
+            PaletteAction::Close => {
+                self.palette.close();
+                self.restore_editor_focus(ctx);
+            }
+            PaletteAction::RunCommand(cmd) => {
+                self.palette.close();
+                self.run_command(ctx, cmd);
+                if !self.palette.open
+                    && !self.settings_open
+                    && !self.shortcuts_ui.open
+                    && !self.export_dialog_open
+                    && !self.table_dialog_open
+                    && !self.goto_line_open
+                    && !self.doc().is_special()
+                {
+                    self.restore_editor_focus(ctx);
+                }
+            }
+            PaletteAction::SwitchToTab(path) => {
+                self.palette.close();
+                let clean = winutil::clean_path(&path);
+                if let Some(idx) = self.find_open_tab(&clean) {
+                    self.active = idx;
+                    self.enqueue_doc_disk_check(idx, true);
+                } else {
+                    self.open_file(clean);
+                }
+                self.restore_editor_focus(ctx);
+            }
+            PaletteAction::OpenFile(path) => {
+                self.palette.close();
+                self.open_file(path);
+                self.restore_editor_focus(ctx);
+            }
         }
     }
 
@@ -453,6 +675,7 @@ impl MdApp {
 
     fn translate_clipboard_shortcuts(&self, ctx: &egui::Context) {
         let editor_focused = !self.doc().is_special()
+            && !self.palette.open
             && !self.settings_open
             && !self.shortcuts_ui.open
             && !self.recovery_dialog_open
@@ -558,9 +781,18 @@ impl MdApp {
         if self.recovery_dialog_open || self.table_dialog_open {
             return;
         }
-        let cmds = ctx.input_mut(|i| self.keymap.match_and_consume(&mut i.events));
-        for cmd in cmds {
-            self.run_command(ctx, cmd);
+        if self.palette.open && !blocking_overlay {
+            let cmds = ctx.input_mut(|i| self.keymap.match_and_consume(&mut i.events));
+            for cmd in cmds {
+                if matches!(cmd, Command::CommandPalette | Command::QuickOpen) {
+                    self.run_command(ctx, cmd);
+                }
+            }
+        } else {
+            let cmds = ctx.input_mut(|i| self.keymap.match_and_consume(&mut i.events));
+            for cmd in cmds {
+                self.run_command(ctx, cmd);
+            }
         }
 
         // 拖放文件或文件夹（支持一次拖入多个：图片/音视频插入光标处、文档打开、.html 导入、文件夹设为工作目录）
@@ -661,5 +893,45 @@ impl MdApp {
         if !warnings.is_empty() {
             self.show_warn_notice(warnings.join("；"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::block_index_for_byte_range;
+    use crate::markdown::{self, ParseOptions, Theme};
+    use crate::theme::ThemeId;
+
+    #[test]
+    fn block_index_for_byte_range_maps_hits_gaps_and_parsed_blocks() {
+        assert_eq!(block_index_for_byte_range(&[], &(0..3)), None);
+
+        let ranges = vec![0..10, 12..24, 26..40];
+        assert_eq!(block_index_for_byte_range(&ranges, &(0..5)), Some(0));
+        assert_eq!(block_index_for_byte_range(&ranges, &(12..15)), Some(1));
+        assert_eq!(block_index_for_byte_range(&ranges, &(23..24)), Some(1));
+        // 跨边界重叠应命中重叠块
+        assert_eq!(block_index_for_byte_range(&ranges, &(10..14)), Some(1));
+        // 空行间隙回退到前一个不晚于 start 的块
+        assert_eq!(block_index_for_byte_range(&ranges, &(10..12)), Some(0));
+        assert_eq!(block_index_for_byte_range(&ranges, &(50..55)), Some(2));
+
+        let md = "# 标题一\n\n第一段包含目标关键词。\n\n```rust\nlet needle = 42;\n```\n";
+        let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
+        let parsed = markdown::parse(
+            md,
+            &th,
+            &ParseOptions {
+                sup_sub: false,
+                front_matter: false,
+            },
+        );
+        let kw_start = md.find("目标关键词").unwrap();
+        let kw_range = kw_start..(kw_start + "目标关键词".len());
+        assert_eq!(block_index_for_byte_range(&parsed.block_ranges, &kw_range), Some(1));
+
+        let code_start = md.find("needle").unwrap();
+        let code_range = code_start..(code_start + "needle".len());
+        assert_eq!(block_index_for_byte_range(&parsed.block_ranges, &code_range), Some(2));
     }
 }

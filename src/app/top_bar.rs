@@ -199,7 +199,13 @@ impl MdApp {
         Popup::menu(&menu_resp).gap(4.0).open_memory(menu_open_cmd).show(|ui| {
             ui.set_min_width(148.0);
             ui.menu_button("文件", |ui| {
-                for cmd in [Command::NewTab, Command::New, Command::Open, Command::OpenFolder] {
+                for cmd in [
+                    Command::NewTab,
+                    Command::New,
+                    Command::Open,
+                    Command::QuickOpen,
+                    Command::OpenFolder,
+                ] {
                     if self.menu_btn(ui, cmd) {
                         pending_cmd = Some(cmd);
                         ui.close();
@@ -363,6 +369,10 @@ impl MdApp {
                     egui::containers::menu::MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside),
                 )
                 .ui(ui, |ui| {
+                    if self.menu_btn(ui, Command::CommandPalette) {
+                        pending_cmd = Some(Command::CommandPalette);
+                        ui.close();
+                    }
                     if self.menu_btn(ui, Command::OpenSettings) {
                         pending_cmd = Some(Command::OpenSettings);
                         ui.close();

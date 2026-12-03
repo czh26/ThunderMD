@@ -70,9 +70,10 @@ impl FindState {
     }
 
     /// 根据文档版本号与防抖状态更新匹配结果；`immediate == true` 时立即重算。
-    pub fn ensure_updated(&mut self, ctx: &egui::Context, text: &str, doc_version: u64, immediate: bool) {
+    /// 返回 `true` 表示本次调用实际重算了匹配列表。
+    pub fn ensure_updated(&mut self, ctx: &egui::Context, text: &str, doc_version: u64, immediate: bool) -> bool {
         if !self.open {
-            return;
+            return false;
         }
         let spec = self.spec();
         if self
@@ -80,7 +81,7 @@ impl FindState {
             .as_ref()
             .is_some_and(|(v, s)| *v == doc_version && *s == spec)
         {
-            return;
+            return false;
         }
 
         if !immediate && let Some(t) = self.last_edit {
@@ -88,7 +89,7 @@ impl FindState {
             let elapsed = t.elapsed();
             if elapsed < delay {
                 ctx.request_repaint_after(delay - elapsed);
-                return;
+                return false;
             }
         }
 
@@ -114,6 +115,7 @@ impl FindState {
         self.overlay_key = h.finish();
         self.cached_key = Some((doc_version, spec));
         self.cached_text_len = text.len();
+        true
     }
 
     pub fn current_range(&self) -> Option<Range<usize>> {
@@ -243,7 +245,7 @@ pub fn replace_all(
     Ok((out, count))
 }
 
-pub fn bar_ui(ui: &mut egui::Ui, state: &mut FindState) -> Option<FindAction> {
+pub fn bar_ui(ui: &mut egui::Ui, state: &mut FindState, allow_replace: bool) -> Option<FindAction> {
     if !state.open {
         return None;
     }
@@ -336,7 +338,13 @@ pub fn bar_ui(ui: &mut egui::Ui, state: &mut FindState) -> Option<FindAction> {
                 {
                     action = Some(FindAction::JumpTo(r));
                 }
-                if ui.selectable_label(state.show_replace, "替换").clicked() {
+                let rep_btn = ui.selectable_label(state.show_replace, "替换");
+                let rep_resp = if !allow_replace {
+                    rep_btn.on_hover_text("请切换到编辑或分屏模式进行替换")
+                } else {
+                    rep_btn
+                };
+                if rep_resp.clicked() {
                     state.show_replace = !state.show_replace;
                 }
 
@@ -350,20 +358,24 @@ pub fn bar_ui(ui: &mut egui::Ui, state: &mut FindState) -> Option<FindAction> {
             if state.show_replace {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    let r_resp = ui.add(
+                    let r_resp = ui.add_enabled(
+                        allow_replace,
                         egui::TextEdit::singleline(&mut state.replacement)
                             .desired_width(220.0)
                             .hint_text("替换为…"),
                     );
-                    if r_resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if allow_replace && r_resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         action = Some(FindAction::ReplaceCurrent);
                     }
-                    let has_matches = !state.matches.is_empty() && state.error.is_none();
-                    if ui.add_enabled(has_matches, egui::Button::new("替换")).clicked() {
+                    let can_replace = allow_replace && !state.matches.is_empty() && state.error.is_none();
+                    if ui.add_enabled(can_replace, egui::Button::new("替换")).clicked() {
                         action = Some(FindAction::ReplaceCurrent);
                     }
-                    if ui.add_enabled(has_matches, egui::Button::new("全部替换")).clicked() {
+                    if ui.add_enabled(can_replace, egui::Button::new("全部替换")).clicked() {
                         action = Some(FindAction::ReplaceAll);
+                    }
+                    if !allow_replace {
+                        ui.label(egui::RichText::new("请切换到编辑或分屏模式进行替换").color(spec.semantic.warn));
                     }
                 });
             }
@@ -450,5 +462,48 @@ mod tests {
             use_regex: true,
         };
         assert!(compute_matches("abc", &spec).is_err());
+    }
+
+    #[test]
+    fn preview_mode_find_bar_shows_replace_disabled_notice() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, crate::theme::ThemeId::ZenHorizon);
+
+        let mut state = FindState {
+            open: true,
+            show_replace: true,
+            query: "abc".into(),
+            ..Default::default()
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(720.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let mut texts = Vec::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let act = bar_ui(ui, &mut state, false);
+                assert!(act.is_none());
+            });
+        });
+        out.textures_delta.clear();
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => {
+                    for x in v {
+                        walk(x, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            walk(&cs.shape, &mut texts);
+        }
+        assert!(texts.iter().any(|t| t.contains("请切换到编辑或分屏模式进行替换")));
     }
 }

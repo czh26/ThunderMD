@@ -124,6 +124,26 @@ fn read_dir_entries(dir: &Path) -> Vec<FsEntry> {
 }
 
 impl FilesState {
+    pub fn cached_markdown_paths(&self, root: &Path) -> Vec<PathBuf> {
+        let Some(cur_root) = self.root.as_deref() else {
+            return Vec::new();
+        };
+        if !paths_eq(cur_root, root) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for st in self.dirs.values() {
+            if let Some(children) = &st.children {
+                for entry in children.iter() {
+                    if !entry.is_dir && is_markdown_file(&entry.path) {
+                        out.push(winutil::clean_path(&entry.path));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn set_root(&mut self, root: Option<&Path>) {
         let clean = root.map(winutil::clean_path);
         if self.root == clean {

@@ -25,6 +25,7 @@ mod keymap;
 mod manual;
 mod markdown;
 mod media;
+mod palette;
 mod preview;
 mod scroll_sync;
 mod settings;

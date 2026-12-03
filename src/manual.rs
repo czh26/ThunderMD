@@ -1341,6 +1341,7 @@ impl ManualState {
                             max_content_width: 0.0,
                             allow_local_open: false,
                             pending_images: None,
+                            highlight_block: None,
                         },
                         &mut card_scroll,
                     );
