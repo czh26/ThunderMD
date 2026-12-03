@@ -666,6 +666,8 @@ pub struct EditorPalette {
     pub find_cur_bg: Color32,
     pub trailing_ws: Color32,
     pub current_line_bg: Color32,
+    pub line_number_fg: Color32,
+    pub line_number_active_fg: Color32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1045,6 +1047,8 @@ const ZEN_HORIZON: ThemeSpec = {
             find_cur_bg: hex(0xFDBA74),
             trailing_ws: alpha(muted, 130),
             current_line_bg: alpha(callout, 135),
+            line_number_fg: mix(canvas, muted, 65, 100),
+            line_number_active_fg: accent2,
         },
         preview: PreviewPalette {
             text,
@@ -1301,6 +1305,8 @@ const SCARLET_STREAK: ThemeSpec = {
             find_cur_bg: hex(0xFCA5A5),
             trailing_ws: alpha(muted, 130),
             current_line_bg: alpha(callout, 130),
+            line_number_fg: mix(canvas, muted, 62, 100),
+            line_number_active_fg: accent,
         },
         preview: PreviewPalette {
             text,
@@ -1563,6 +1569,8 @@ const ATELIER_CONTRAST: ThemeSpec = {
             find_cur_bg: hex(0xFDBA74),
             trailing_ws: alpha(muted, 130),
             current_line_bg: alpha(code_bg, 140),
+            line_number_fg: mix(page_bg, muted, 65, 100),
+            line_number_active_fg: accent,
         },
         preview: PreviewPalette {
             text,
@@ -1813,6 +1821,8 @@ const CARBON_GOLD: ThemeSpec = {
             find_cur_bg: hex(0x854D0E),
             trailing_ws: alpha(muted, 130),
             current_line_bg: alpha(chrome, 160),
+            line_number_fg: mix(canvas, muted, 62, 100),
+            line_number_active_fg: accent,
         },
         preview: PreviewPalette {
             text,
@@ -2075,6 +2085,8 @@ const TITANIUM_GLASS: ThemeSpec = {
             find_cur_bg: hex(0x63636E),
             trailing_ws: alpha(muted, 130),
             current_line_bg: alpha(glass_card, 145),
+            line_number_fg: mix(glass_plate, muted, 62, 100),
+            line_number_active_fg: accent,
         },
         preview: PreviewPalette {
             text,

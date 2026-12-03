@@ -99,6 +99,9 @@ pub struct Settings {
     pub paste_html_default_v2: bool,
     /// 代码块预览显示行号
     pub code_line_numbers: bool,
+    /// 编辑区显示行号
+    #[serde(default = "default_true")]
+    pub show_line_numbers: bool,
     /// 字数统计选项
     pub stats_exclude_code: bool,
     pub stats_exclude_syntax: bool,
@@ -157,6 +160,7 @@ impl Default for Settings {
             paste_html_as_md: false,
             paste_html_default_v2: true,
             code_line_numbers: true,
+            show_line_numbers: true,
             stats_exclude_code: false,
             stats_exclude_syntax: true,
             keybindings: BTreeMap::new(),
@@ -476,5 +480,20 @@ mod tests {
         let json = serde_json::to_string(&custom).unwrap();
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.auto_backup_interval_secs, 120);
+    }
+
+    #[test]
+    fn show_line_numbers_defaults_to_true_and_roundtrips() {
+        let empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(empty.show_line_numbers);
+        assert!(Settings::default().show_line_numbers);
+
+        let custom = Settings {
+            show_line_numbers: false,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        let loaded: Settings = serde_json::from_str(&json).unwrap();
+        assert!(!loaded.show_line_numbers);
     }
 }

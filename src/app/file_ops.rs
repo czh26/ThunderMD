@@ -103,6 +103,56 @@ impl MdApp {
         Ok(Document::from_decoded_with_state(clean, decoded, disk_state))
     }
 
+    pub(super) fn reopen_doc_with_encoding(
+        &mut self,
+        ctx: &egui::Context,
+        idx: usize,
+        encoding: TextEncoding,
+        has_bom: bool,
+    ) -> bool {
+        let Some(path) = self.docs.get(idx).and_then(|d| d.path.clone()) else {
+            return false;
+        };
+        let meta = match std::fs::metadata(&path) {
+            Ok(m) => m,
+            Err(e) => {
+                self.error = Some(format!("无法读取文件：{}\n{e}", path.display()));
+                return false;
+            }
+        };
+        let mut mtime = meta.modified().ok();
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.error = Some(format!("无法读取文件：{}\n{e}", path.display()));
+                return false;
+            }
+        };
+        if bytes.len() as u64 != meta.len()
+            && let Ok(m2) = std::fs::metadata(&path)
+        {
+            mtime = m2.modified().ok();
+        }
+        let disk_state = disk_watch::disk_state_from_parts(mtime, &bytes);
+        let decoded = match encoding::decode_text_bytes_as(&bytes, encoding, has_bom) {
+            Ok(d) => d,
+            Err(_) => {
+                self.error = Some(format!(
+                    "无法使用 {} 解码文件：{}\n请确认文件实际编码或尝试其他编码。",
+                    encoding.display_label(has_bom),
+                    path.display()
+                ));
+                return false;
+            }
+        };
+        if self.reload_doc_from_disk(ctx, idx, Some((decoded, disk_state)), false) {
+            self.show_notice(format!("已按 {} 重新打开", encoding.display_label(has_bom)));
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn queue_decode_fallback(&mut self, p: PathBuf) {
         if !self
             .pending_decode_fallback

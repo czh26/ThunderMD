@@ -74,6 +74,11 @@ pub struct MdApp {
     settings_open: bool,
     font_search: String,
     stats_popup_open: bool,
+    goto_line_open: bool,
+    goto_line_input: String,
+    goto_line_focus: bool,
+    goto_line_error: Option<String>,
+    goto_line_ime_composing: bool,
     sidebar: SidebarState,
     jobs: crate::jobs::JobHub,
     export_dialog_open: bool,
@@ -237,6 +242,11 @@ impl MdApp {
             settings_open: false,
             font_search: String::new(),
             stats_popup_open,
+            goto_line_open: false,
+            goto_line_input: String::new(),
+            goto_line_focus: false,
+            goto_line_error: None,
+            goto_line_ime_composing: false,
             sidebar: SidebarState::default(),
             jobs: crate::jobs::JobHub::default(),
             export_dialog_open: false,
@@ -542,6 +552,7 @@ impl eframe::App for MdApp {
         if !self.doc().is_special() {
             let sel_chars = editor::current_selection_chars(ctx, self.doc().uid, &self.doc().text);
             let doc = self.doc_mut();
+            doc.hl.ensure_line_index(doc.version, &doc.text);
             if doc.find.open {
                 doc.find.ensure_updated(ctx, &doc.text, doc.version, false);
             }
@@ -687,6 +698,7 @@ impl eframe::App for MdApp {
         self.settings_window(ctx);
         self.shortcuts_ui.window_ui(ctx, &mut self.keymap, &mut self.error);
         self.stats_popup_window(ctx);
+        self.goto_line_window(ctx);
 
         let manual_body_y = self.doc().is_manual.then(|| {
             let win_r = ctx.content_rect();

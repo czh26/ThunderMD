@@ -226,6 +226,64 @@ pub fn decode_text_bytes(bytes: &[u8]) -> Result<DecodedText, DecodeError> {
     })
 }
 
+/// 按用户显式指定的编码严格解码字节流（供状态栏「以其他编码重新打开」使用）。
+pub fn decode_text_bytes_as(
+    bytes: &[u8],
+    encoding: TextEncoding,
+    prefer_bom: bool,
+) -> Result<DecodedText, DecodeError> {
+    let (raw, has_bom) = match encoding {
+        TextEncoding::Utf8 => {
+            if bytes.contains(&0) {
+                return Err(DecodeError::UnrecognizedEncoding);
+            }
+            let slice = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+            let s = std::str::from_utf8(slice)
+                .map_err(|_| DecodeError::UnrecognizedEncoding)?
+                .to_owned();
+            (s, prefer_bom)
+        }
+        TextEncoding::Utf16Le => {
+            if bytes.starts_with(UTF32_LE_BOM) {
+                return Err(DecodeError::UnrecognizedEncoding);
+            }
+            let (has_bom, slice) = match bytes.strip_prefix(UTF16_LE_BOM) {
+                Some(rest) => (true, rest),
+                None => (false, bytes),
+            };
+            (decode_utf16_strict(slice, true)?, has_bom)
+        }
+        TextEncoding::Utf16Be => {
+            if bytes.starts_with(UTF32_BE_BOM) {
+                return Err(DecodeError::UnrecognizedEncoding);
+            }
+            let (has_bom, slice) = match bytes.strip_prefix(UTF16_BE_BOM) {
+                Some(rest) => (true, rest),
+                None => (false, bytes),
+            };
+            (decode_utf16_strict(slice, false)?, has_bom)
+        }
+        TextEncoding::Gbk => {
+            if bytes.contains(&0) {
+                return Err(DecodeError::UnrecognizedEncoding);
+            }
+            let cow = encoding_rs::GB18030
+                .decode_without_bom_handling_and_without_replacement(bytes)
+                .ok_or(DecodeError::UnrecognizedEncoding)?;
+            (cow.into_owned(), false)
+        }
+    };
+
+    let line_ending = detect_line_ending(&raw);
+    let text = normalize_line_endings(raw);
+    Ok(DecodedText {
+        text,
+        encoding,
+        has_bom,
+        line_ending,
+    })
+}
+
 /// 用户确认后，强制按 UTF-8（替换非法字节）打开文件。
 pub fn decode_lossy_utf8(bytes: &[u8]) -> DecodedText {
     let (has_bom, slice) = match bytes.strip_prefix(UTF8_BOM) {
@@ -449,5 +507,45 @@ mod tests {
             decode_text_bytes(&[0x80, 0x20, 0xFF, 0xFE]),
             Err(DecodeError::UnrecognizedEncoding)
         );
+    }
+
+    #[test]
+    fn decode_text_bytes_as_explicit_encodings_and_errors() {
+        let (gbk_bytes, _, _) = encoding_rs::GBK.encode("你好世界\r\n");
+        let dec_gbk = decode_text_bytes_as(&gbk_bytes, TextEncoding::Gbk, false).unwrap();
+        assert_eq!(dec_gbk.text, "你好世界\n");
+        assert_eq!(dec_gbk.encoding, TextEncoding::Gbk);
+        assert_eq!(dec_gbk.line_ending, LineEnding::CrLf);
+
+        // GBK 字节强行按 UTF-8 解码必须失败
+        assert_eq!(
+            decode_text_bytes_as(&gbk_bytes, TextEncoding::Utf8, false),
+            Err(DecodeError::UnrecognizedEncoding)
+        );
+
+        // 无 BOM UTF-16 LE / BE 显式指定编码时可成功解码
+        let utf16_le_no_bom = to_utf16_bytes("测试⚡\n", true, false);
+        assert_eq!(
+            decode_text_bytes(&utf16_le_no_bom),
+            Err(DecodeError::UnrecognizedEncoding)
+        );
+        let dec_le = decode_text_bytes_as(&utf16_le_no_bom, TextEncoding::Utf16Le, true).unwrap();
+        assert_eq!(dec_le.text, "测试⚡\n");
+        assert!(!dec_le.has_bom);
+
+        let utf16_be_bom = to_utf16_bytes("测试⚡\n", false, true);
+        let dec_be = decode_text_bytes_as(&utf16_be_bom, TextEncoding::Utf16Be, true).unwrap();
+        assert_eq!(dec_be.text, "测试⚡\n");
+        assert!(dec_be.has_bom);
+
+        // UTF-8 与 UTF-8 BOM 互转重开
+        let mut utf8_bom = UTF8_BOM.to_vec();
+        utf8_bom.extend_from_slice("内容".as_bytes());
+        let as_utf8 = decode_text_bytes_as(&utf8_bom, TextEncoding::Utf8, false).unwrap();
+        assert_eq!(as_utf8.text, "内容");
+        assert!(!as_utf8.has_bom);
+        let as_utf8_bom = decode_text_bytes_as(&utf8_bom, TextEncoding::Utf8, true).unwrap();
+        assert_eq!(as_utf8_bom.text, "内容");
+        assert!(as_utf8_bom.has_bom);
     }
 }

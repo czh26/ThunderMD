@@ -45,6 +45,19 @@ struct GalleyCacheKey {
     font_gen: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLineInfo {
+    pub line_1based: usize,
+    pub is_first: bool,
+    pub start_char: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrailingWsLine {
+    pub line_1based: usize,
+    pub char_range: Range<usize>,
+}
+
 pub struct Highlighter {
     style_key: u64,
     has_cached: bool,
@@ -54,7 +67,12 @@ pub struct Highlighter {
     job: Arc<LayoutJob>,
     overlay_cache_key: u64,
     overlay_job: Arc<LayoutJob>,
-    galley_cache: Option<(GalleyCacheKey, Arc<Galley>)>,
+    galley_cache: Option<(GalleyCacheKey, Arc<Galley>, Arc<Vec<RowLineInfo>>)>,
+    line_idx_has_cached: bool,
+    line_idx_version: Option<u64>,
+    line_idx_fp: TextFingerprint,
+    line_start_chars: Vec<usize>,
+    trailing_ws: Vec<TrailingWsLine>,
 }
 
 impl Default for Highlighter {
@@ -69,6 +87,11 @@ impl Default for Highlighter {
             overlay_cache_key: u64::MAX,
             overlay_job: Arc::new(LayoutJob::default()),
             galley_cache: None,
+            line_idx_has_cached: false,
+            line_idx_version: None,
+            line_idx_fp: TextFingerprint::default(),
+            line_start_chars: vec![0],
+            trailing_ws: Vec::new(),
         }
     }
 }
@@ -155,6 +178,41 @@ impl Highlighter {
         self.highlight_inner(version, text, theme, font, overlay, true).0
     }
 
+    /// 确保逻辑行起始字符索引与行尾硬换行空格缓存与当前文本同步（未变更时 O(1) 返回总行数）。
+    pub fn ensure_line_index(&mut self, version: u64, text: &str) -> usize {
+        let fp = TextFingerprint::of(text);
+        if self.line_idx_has_cached && self.line_idx_fp == fp && self.line_idx_version == Some(version) {
+            return self.line_start_chars.len().max(1);
+        }
+        self.rebuild_line_index(Some(version), fp, text);
+        self.line_start_chars.len().max(1)
+    }
+
+    fn rebuild_line_index(&mut self, version: Option<u64>, fp: TextFingerprint, text: &str) {
+        let (starts, trailing) = compute_line_index(text);
+        self.line_start_chars = starts;
+        self.trailing_ws = trailing;
+        self.line_idx_version = version;
+        self.line_idx_fp = fp;
+        self.line_idx_has_cached = true;
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.line_start_chars.len().max(1)
+    }
+
+    pub fn line_start_chars(&self) -> &[usize] {
+        &self.line_start_chars
+    }
+
+    pub fn trailing_ws(&self) -> &[TrailingWsLine] {
+        &self.trailing_ws
+    }
+
+    pub fn galley_rows_meta(&self) -> Option<(&Arc<Galley>, &Arc<Vec<RowLineInfo>>)> {
+        self.galley_cache.as_ref().map(|(_, g, m)| (g, m))
+    }
+
     /// 返回已排版的共享 Galley：在版本号、指纹、样式、查找叠加、换行宽度、DPI 与字体代际未变时直接 O(1) 复用。
     #[allow(clippy::too_many_arguments)]
     pub fn layout_galley(
@@ -168,8 +226,13 @@ impl Highlighter {
         overlay: Option<FindOverlay<'_>>,
         allow_mid_frame_mutation: bool,
     ) -> Arc<Galley> {
+        let prev_gen = self.text_gen;
         let (shared_job, overlay_key) =
             self.highlight_inner(version, text, theme, font, overlay, allow_mid_frame_mutation);
+        if self.text_gen != prev_gen || !self.line_idx_has_cached {
+            let line_ver = if allow_mid_frame_mutation { None } else { Some(version) };
+            self.rebuild_line_index(line_ver, TextFingerprint::of(text), text);
+        }
         let key = GalleyCacheKey {
             style_key: self.style_key,
             text_gen: self.text_gen,
@@ -178,7 +241,7 @@ impl Highlighter {
             ppp_bits: ui.ctx().pixels_per_point().to_bits(),
             font_gen: crate::fonts::font_generation(),
         };
-        if let Some((cached_key, galley)) = &self.galley_cache
+        if let Some((cached_key, galley, _)) = &self.galley_cache
             && *cached_key == key
         {
             return Arc::clone(galley);
@@ -186,9 +249,117 @@ impl Highlighter {
         let mut job = (*shared_job).clone();
         job.wrap.max_width = wrap_width;
         let galley = ui.fonts_mut(|f| f.layout_job(job));
-        self.galley_cache = Some((key, Arc::clone(&galley)));
+        let row_meta = Arc::new(build_row_meta(&galley));
+        self.galley_cache = Some((key, Arc::clone(&galley), row_meta));
         galley
     }
+}
+
+fn build_row_meta(galley: &Galley) -> Vec<RowLineInfo> {
+    let mut meta = Vec::with_capacity(galley.rows.len());
+    let mut line_1based = 1usize;
+    let mut is_first = true;
+    let mut start_char = 0usize;
+    for row in &galley.rows {
+        meta.push(RowLineInfo {
+            line_1based,
+            is_first,
+            start_char,
+        });
+        start_char += row.char_count_including_newline().0;
+        if row.ends_with_newline {
+            line_1based += 1;
+            is_first = true;
+        } else {
+            is_first = false;
+        }
+    }
+    meta
+}
+
+fn scan_lines_with_trailing_spaces(text: &str, mut on_line: impl FnMut(usize, usize, usize, usize, usize)) {
+    let mut fence: Option<(char, usize)> = None;
+    let mut byte_pos = 0usize;
+    let mut char_pos = 0usize;
+
+    for (line_idx, raw_line) in text.split('\n').enumerate() {
+        let no_eol = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = no_eol.trim_start();
+        let mut is_fence_line = false;
+        if let Some(first @ ('`' | '~')) = trimmed.chars().next() {
+            let count = trimmed.chars().take_while(|&c| c == first).count();
+            if count >= 3 {
+                match fence {
+                    None => {
+                        if first == '~' || !trimmed[count..].contains('`') {
+                            fence = Some((first, count));
+                            is_fence_line = true;
+                        }
+                    }
+                    Some((fc, fl)) => {
+                        if fc == first && count >= fl && trimmed[count..].trim().is_empty() {
+                            fence = None;
+                            is_fence_line = true;
+                        }
+                    }
+                }
+            }
+        }
+        let line_chars = no_eol.chars().count();
+        let trailing_spaces = if !is_fence_line && fence.is_none() {
+            let n = no_eol.bytes().rev().take_while(|&b| b == b' ').count();
+            if n >= 2 { n } else { 0 }
+        } else {
+            0
+        };
+        on_line(
+            line_idx + 1,
+            byte_pos + no_eol.len(),
+            char_pos,
+            char_pos + line_chars,
+            trailing_spaces,
+        );
+        let raw_chars = if no_eol.len() == raw_line.len() {
+            line_chars
+        } else {
+            line_chars + 1
+        };
+        byte_pos += raw_line.len() + 1;
+        char_pos += raw_chars + 1;
+    }
+}
+
+fn compute_line_index(text: &str) -> (Vec<usize>, Vec<TrailingWsLine>) {
+    let mut line_starts = Vec::new();
+    let mut trailing = Vec::new();
+    scan_lines_with_trailing_spaces(text, |line_1based, _end_byte, start_char, end_char, trailing_spaces| {
+        line_starts.push(start_char);
+        if trailing_spaces >= 2 {
+            trailing.push(TrailingWsLine {
+                line_1based,
+                char_range: (end_char - trailing_spaces)..end_char,
+            });
+        }
+    });
+    if line_starts.is_empty() {
+        line_starts.push(0);
+    }
+    (line_starts, trailing)
+}
+
+/// 识别文本中符合 Markdown 硬换行条件（行尾 2 个及以上连续 `' '`、且不在围栏代码块内）的字节范围。
+#[allow(dead_code)]
+pub fn find_trailing_hard_break_spaces(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    scan_lines_with_trailing_spaces(
+        text,
+        |_line_1based, end_byte, _start_char, _end_char, trailing_spaces| {
+            if trailing_spaces >= 2 {
+                ranges.push((end_byte - trailing_spaces)..end_byte);
+            }
+        },
+    );
+    ranges
 }
 
 /// 以 O(sections + matches) 线性切分 `LayoutSection` 并叠加查找背景色（最多着色前 1 万处匹配）。
@@ -868,5 +1039,81 @@ mod tests {
         // 版本号递增且文本未再变化时复用同一个 Arc
         let (j4, _) = hl.highlight_inner(11, &doc_b, ThemeId::ZenHorizon, &font, None, false);
         assert!(Arc::ptr_eq(&j3, &j4));
+    }
+
+    #[test]
+    fn trailing_hard_break_spaces_respects_count_tab_crlf_and_fences() {
+        let sample = "\
+normal  \n\
+single \n\
+three   \r\n\
+tab_after  \t\n\
+```rust  \n\
+code_two  \n\
+```  \n\
+after  ";
+        let ranges = find_trailing_hard_break_spaces(sample);
+        let slices: Vec<&str> = ranges.iter().map(|r| &sample[r.clone()]).collect();
+        assert_eq!(slices, vec!["  ", "   ", "  "]);
+        assert_eq!(ranges.len(), 3);
+        assert_eq!(&sample[ranges[0].start - 6..ranges[0].end], "normal  ");
+        assert_eq!(&sample[ranges[1].start - 5..ranges[1].end], "three   ");
+        assert_eq!(&sample[ranges[2].start - 5..ranges[2].end], "after  ");
+
+        // 波浪线围栏代码块同样排除
+        let tilde = "~~~py\nx  \n~~~\nout  \n";
+        let r2 = find_trailing_hard_break_spaces(tilde);
+        assert_eq!(r2.len(), 1);
+        assert_eq!(&tilde[r2[0].start - 3..r2[0].end], "out  ");
+    }
+
+    #[test]
+    fn line_index_and_galley_row_meta_track_wrapping() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+
+        let text = "第一行\n这是一段非常非常长一定会产生自动换行的文本用于验证行号映射\n第三行  ";
+        let mut hl = Highlighter::default();
+        assert_eq!(hl.ensure_line_index(1, text), 3);
+        assert_eq!(hl.line_start_chars(), &[0, 4, 34]);
+        assert_eq!(
+            hl.trailing_ws(),
+            &[TrailingWsLine {
+                line_1based: 3,
+                char_range: 37..39
+            }]
+        );
+
+        let font = FontId::new(15.0, egui::FontFamily::Name("editor".into()));
+        let raw = egui::RawInput::default();
+        let mut out = ctx.run_ui(raw, |ui| {
+            let galley = hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 120.0, None, false);
+            let (_, meta) = hl.galley_rows_meta().unwrap();
+            assert_eq!(galley.rows.len(), meta.len());
+            assert!(meta.len() > 3, "second line should wrap into multiple visual rows");
+            assert_eq!(
+                meta[0],
+                RowLineInfo {
+                    line_1based: 1,
+                    is_first: true,
+                    start_char: 0
+                }
+            );
+            assert_eq!(
+                meta[1],
+                RowLineInfo {
+                    line_1based: 2,
+                    is_first: true,
+                    start_char: 4
+                }
+            );
+            assert_eq!(meta[2].line_1based, 2);
+            assert!(!meta[2].is_first);
+            let last = meta.last().unwrap();
+            assert_eq!(last.line_1based, 3);
+            assert!(last.is_first);
+        });
+        out.textures_delta.clear();
     }
 }

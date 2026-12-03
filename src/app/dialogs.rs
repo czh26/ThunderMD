@@ -18,6 +18,11 @@ pub(super) enum ConfirmAction {
     CloseTab(u64),
     CloseBatch(Vec<u64>),
     Quit,
+    ReopenWithEncoding {
+        uid: u64,
+        encoding: TextEncoding,
+        has_bom: bool,
+    },
 }
 
 impl MdApp {
@@ -211,6 +216,43 @@ impl MdApp {
                         self.confirm = None;
                         self.allow_close = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Some(_) => self.confirm = None,
+                    None => {}
+                }
+            }
+            ConfirmAction::ReopenWithEncoding { uid, encoding, has_bom } => {
+                let Some(idx) = self.idx_by_uid(uid) else {
+                    self.confirm = None;
+                    return;
+                };
+                let name = self.docs[idx].display_name();
+                let enc_label = encoding.display_label(has_bom);
+                let mut choice = None;
+                egui::Window::new("重新打开并放弃修改")
+                    .order(egui::Order::Foreground)
+                    .collapsible(false)
+                    .resizable(false)
+                    .default_width(380.0)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        ui.label(format!(
+                            "文档「{name}」有未保存的修改。按 {enc_label} 重新打开将放弃所有未保存改动，是否继续？"
+                        ));
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("放弃改动并重新打开").clicked() {
+                                choice = Some(0);
+                            }
+                            if ui.button("取消").clicked() {
+                                choice = Some(1);
+                            }
+                        });
+                    });
+                match choice {
+                    Some(0) => {
+                        self.confirm = None;
+                        self.reopen_doc_with_encoding(ctx, idx, encoding, has_bom);
                     }
                     Some(_) => self.confirm = None,
                     None => {}
@@ -760,5 +802,145 @@ impl MdApp {
                 ui.checkbox(&mut self.settings.stats_exclude_syntax, "忽略 Markdown 标记");
             });
         self.stats_popup_open = open;
+    }
+
+    pub(super) fn goto_line_window(&mut self, ctx: &egui::Context) {
+        if !self.goto_line_open || self.doc().is_special() {
+            self.goto_line_open = false;
+            self.goto_line_ime_composing = false;
+            return;
+        }
+
+        ctx.input(|i| {
+            for ev in &i.events {
+                match ev {
+                    egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                        self.goto_line_ime_composing = !text.is_empty();
+                    }
+                    egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
+                        self.goto_line_ime_composing = false;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let spec = theme::current(ctx);
+        let total_lines = self.doc().hl.line_count();
+        let goto_win_id = egui::Id::unique("thundermd_goto_line_window");
+        let goto_input_id = egui::Id::unique("thundermd_goto_line_input");
+        let mut close_requested = false;
+        let mut confirm_requested = false;
+
+        let frame = Frame::new()
+            .fill(spec.popup_bg)
+            .stroke(Stroke::new(1.0, spec.border))
+            .shadow(spec.popup_shadow)
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(14, 12));
+
+        egui::Window::new("跳转到行")
+            .id(goto_win_id)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, [0.0, crate::theme::TOP_BAR_H + 16.0])
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(320.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("跳转到行")
+                            .size(13.5)
+                            .strong()
+                            .color(spec.strong_fg),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("×").on_hover_text("关闭 (Esc)").clicked() {
+                            close_requested = true;
+                        }
+                        ui.label(
+                            egui::RichText::new(format!("共 {} 行", stats::format_thousands(total_lines)))
+                                .size(11.5)
+                                .color(spec.muted_fg),
+                        );
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let edit = egui::TextEdit::singleline(&mut self.goto_line_input)
+                        .id(goto_input_id)
+                        .desired_width(228.0)
+                        .hint_text("行号 或 行:列（如 42 或 42:10）");
+                    let resp = ui.add(edit);
+                    if self.goto_line_focus {
+                        resp.request_focus();
+                        if !self.goto_line_input.is_empty()
+                            && let Some(mut state) = egui::TextEdit::load_state(ctx, goto_input_id)
+                        {
+                            let len = self.goto_line_input.chars().count();
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(len),
+                            )));
+                            state.store(ctx, goto_input_id);
+                        }
+                        self.goto_line_focus = false;
+                    }
+                    if resp.changed() {
+                        self.goto_line_error = None;
+                    }
+                    if dialog::primary_button(ui, "跳转").clicked() {
+                        confirm_requested = true;
+                    }
+                });
+                if let Some(err) = &self.goto_line_error {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(err).small().color(spec.semantic.error));
+                }
+            });
+
+        let other_modal = self.settings_open
+            || self.shortcuts_ui.open
+            || self.confirm.is_some()
+            || self.error.is_some()
+            || self.export_dialog_open
+            || self.recovery_dialog_open
+            || !self.pending_decode_fallback.is_empty()
+            || !self.pending_large_file_confirm.is_empty()
+            || self.pending_utf8_save.is_some()
+            || self.pending_overwrite_save.is_some();
+
+        if !other_modal && !self.goto_line_ime_composing && !egui::Popup::is_any_open(ctx) {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                close_requested = true;
+            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+                confirm_requested = true;
+            }
+        }
+
+        if close_requested {
+            self.goto_line_open = false;
+            self.goto_line_error = None;
+            self.goto_line_ime_composing = false;
+            let ed_id = crate::editor::editor_id(self.doc().uid);
+            ctx.memory_mut(|m| m.request_focus(ed_id));
+        } else if confirm_requested {
+            if let Some((line, col)) = crate::editor::parse_goto_line_input(&self.goto_line_input) {
+                let byte_off = crate::editor::resolve_goto_byte_offset(&self.doc().text, line, col);
+                let doc = self.doc_mut();
+                doc.pending_selection = Some(byte_off..byte_off);
+                doc.scroll_to_selection = true;
+                let uid = doc.uid;
+                self.goto_line_open = false;
+                self.goto_line_error = None;
+                self.goto_line_ime_composing = false;
+                ctx.memory_mut(|m| m.request_focus(crate::editor::editor_id(uid)));
+            } else {
+                self.goto_line_error = Some("请输入有效行号，如 42 或 42:10".into());
+                ctx.memory_mut(|m| m.request_focus(goto_input_id));
+            }
+        }
     }
 }

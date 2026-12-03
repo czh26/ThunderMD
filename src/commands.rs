@@ -27,6 +27,7 @@ pub enum Command {
     Replace,
     FindNext,
     FindPrev,
+    GotoLine,
     ToggleSidebar,
     SidebarFiles,
     SidebarArticles,
@@ -76,6 +77,7 @@ impl Command {
         Self::Replace,
         Self::FindNext,
         Self::FindPrev,
+        Self::GotoLine,
         Self::ToggleSidebar,
         Self::SidebarFiles,
         Self::SidebarArticles,
@@ -125,6 +127,7 @@ impl Command {
             Self::Replace => "replace",
             Self::FindNext => "find_next",
             Self::FindPrev => "find_prev",
+            Self::GotoLine => "goto_line",
             Self::ToggleSidebar => "toggle_sidebar",
             Self::SidebarFiles => "sidebar_files",
             Self::SidebarArticles => "sidebar_articles",
@@ -179,6 +182,7 @@ impl Command {
             Self::Replace => "替换…",
             Self::FindNext => "查找下一个",
             Self::FindPrev => "查找上一个",
+            Self::GotoLine => "跳转到行",
             Self::ToggleSidebar => "显示/隐藏侧边栏",
             Self::SidebarFiles => "侧边栏：文件树",
             Self::SidebarArticles => "侧边栏：文章列表",
@@ -225,6 +229,7 @@ impl Command {
             | Self::Replace
             | Self::FindNext
             | Self::FindPrev
+            | Self::GotoLine
             | Self::InlineCode
             | Self::CodeBlock
             | Self::CopyAsMarkdown
@@ -270,6 +275,7 @@ impl Command {
             Self::Replace => ctrl(Key::H),
             Self::FindNext => Some(Shortcut::new(false, false, false, Key::F3)),
             Self::FindPrev => Some(Shortcut::new(false, true, false, Key::F3)),
+            Self::GotoLine => ctrl(Key::G),
             Self::ToggleSidebar => ctrl(Key::B),
             Self::SidebarFiles => ctrl_shift(Key::Num1),
             Self::SidebarArticles => ctrl_shift(Key::Num2),
@@ -305,6 +311,7 @@ impl Command {
                 | Self::Replace
                 | Self::FindNext
                 | Self::FindPrev
+                | Self::GotoLine
                 | Self::InlineCode
                 | Self::CodeBlock
                 | Self::CopyAsMarkdown
