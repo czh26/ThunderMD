@@ -647,8 +647,14 @@ fn process_pre_events(
     ctx.data_mut(|d| d.insert_temp(ime_id, composing));
 }
 
+#[cfg(test)]
 pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> EditorOutput {
+    show_synced(ui, doc, cfg, false)
+}
+
+pub fn show_synced(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig, apply_sync: bool) -> EditorOutput {
     let ctx = ui.ctx().clone();
+    let version_before_pre = doc.version;
     let mut pending_images = Vec::new();
     process_pre_events(&ctx, doc, cfg, &mut pending_images);
 
@@ -680,11 +686,69 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Editor
         let r = current_selection_chars(&ctx, uid, &doc.text);
         r.start < r.end
     };
+
+    let scroll_id = ui.make_persistent_id(("editor_scroll", uid));
+    let avail_rect = ui.available_rect_before_wrap();
+    let prev_state_y = egui::scroll_area::State::load(&ctx, scroll_id).map_or(0.0, |s| s.clamped_offset().y);
+    let (wheel_over_editor, pointer_pressed_in_editor) = ctx.input(|i| {
+        let hovered = i.pointer.latest_pos().is_some_and(|p| avail_rect.contains(p));
+        let wheel = hovered && i.smooth_scroll_delta.y.abs() > 0.0;
+        let pressed = hovered && i.pointer.primary_pressed();
+        (wheel, pressed)
+    });
+
+    let version_changed_before = doc.scroll_sync.has_editor_frame
+        && doc.version != doc.scroll_sync.last_editor_version
+        && doc.scroll_sync.ignore_version_for_editor != Some(doc.version);
+    let edited_before_show = doc.version != version_before_pre || version_changed_before;
+
+    let apply_sync_y = if apply_sync
+        && doc.scroll_sync.leader == crate::scroll_sync::ScrollLeader::Preview
+        && !wheel_over_editor
+        && !edited_before_show
+        && scroll_target_char.is_none()
+    {
+        doc.scroll_sync.pending_editor_scroll.take().map(|pending| {
+            let ed_max = doc.scroll_sync.last_editor_max_scroll_y;
+            if pending.preview_max_scroll_y <= 0.0 || ed_max <= 0.0 || pending.preview_scroll_y <= 0.0 {
+                0.0
+            } else if pending.preview_scroll_y >= pending.preview_max_scroll_y {
+                ed_max
+            } else if let Some(galley) = doc.hl.cached_galley() {
+                let char_idx = byte_to_char(&doc.text, pending.target_byte);
+                let cursor_top = galley.pos_from_cursor(CCursor::new(char_idx)).top();
+                let block_y = if cursor_top <= 0.5 {
+                    0.0
+                } else {
+                    cursor_top + crate::scroll_sync::EDITOR_TOP_MARGIN
+                };
+                crate::scroll_sync::resolve_editor_scroll_y(
+                    pending.preview_scroll_y,
+                    pending.preview_max_scroll_y,
+                    block_y,
+                    ed_max,
+                )
+            } else {
+                let ratio = (pending.preview_scroll_y / pending.preview_max_scroll_y).clamp(0.0, 1.0);
+                ratio * ed_max
+            }
+        })
+    } else {
+        if !apply_sync {
+            doc.scroll_sync.pending_editor_scroll = None;
+        }
+        None
+    };
+
     let mut changed = false;
     let mut top_byte = doc.editor_top_byte;
     let mut ctx_action: Option<ContextAction> = None;
+    let mut laid_galley: Option<std::sync::Arc<egui::Galley>> = None;
+    let mut galley_pos_y = 0.0_f32;
+    let mut cur_cursor_char: Option<usize> = None;
+    let mut has_focus = false;
 
-    {
+    let sa_out = {
         let Document { text, hl, find, .. } = doc;
         let find_synced = find.open
             && find.is_synced_with(version)
@@ -714,115 +778,130 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Editor
             )
         };
 
-        egui::ScrollArea::vertical()
+        let mut sa = egui::ScrollArea::vertical()
             .id_salt(("editor_scroll", uid))
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                let avail_size = ui.available_size();
-                let (pad, target_w) = if max_width > 0.0 && avail_size.x > max_width + 24.0 {
-                    (((avail_size.x - max_width) * 0.5).max(0.0), max_width)
-                } else {
-                    (0.0, f32::INFINITY)
-                };
-                let min_sz = if pad > 0.0 {
-                    vec2(target_w, avail_size.y)
-                } else {
-                    avail_size
-                };
-                let mut render_edit = |ui: &mut egui::Ui| {
-                    let cur_line_slot = ui.painter().add(egui::Shape::Noop);
-                    let out = TextEdit::multiline(text)
-                        .id(id)
-                        .desired_width(target_w)
-                        .min_size(min_sz)
-                        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                            left: 18,
-                            right: 16,
-                            top: 14,
-                            bottom: 32,
-                        }))
-                        .lock_focus(true)
-                        .layouter(&mut layouter)
-                        .show(ui);
-                    if out.response.response.has_focus()
-                        && let Some(cr) = out.cursor_range
-                        && cr.primary == cr.secondary
-                    {
-                        let spec = crate::theme::current(&ctx);
-                        let c_rect = out
-                            .galley
-                            .pos_from_cursor(cr.primary)
-                            .translate(out.galley_pos.to_vec2());
-                        let band = egui::Rect::from_min_max(
-                            egui::pos2(out.response.response.rect.left(), c_rect.top()),
-                            egui::pos2(out.response.response.rect.right(), c_rect.bottom()),
-                        );
-                        ui.painter().set(
-                            cur_line_slot,
-                            egui::Shape::rect_filled(band, 0.0, spec.editor.current_line_bg),
-                        );
-                    }
-                    out
-                };
-                let output = if pad > 0.0 {
-                    ui.horizontal(|ui| {
-                        ui.add_space(pad);
-                        render_edit(ui)
-                    })
-                    .inner
-                } else {
-                    render_edit(ui)
-                };
+            .auto_shrink(false);
+        if let Some(y) = apply_sync_y {
+            sa = sa.vertical_scroll_offset(y);
+        }
 
-                let rel_y = (ui.clip_rect().top() - output.galley_pos.y).max(0.0);
-                let top_char = output.galley.cursor_from_pos(vec2(0.0, rel_y)).index.0;
-                top_byte = char_to_byte(text, top_char);
-
-                if let Some(c) = scroll_target_char {
-                    let rect = output
+        sa.show(ui, |ui| {
+            let avail_size = ui.available_size();
+            let (pad, target_w) = if max_width > 0.0 && avail_size.x > max_width + 24.0 {
+                (((avail_size.x - max_width) * 0.5).max(0.0), max_width)
+            } else {
+                (0.0, f32::INFINITY)
+            };
+            let min_sz = if pad > 0.0 {
+                vec2(target_w, avail_size.y)
+            } else {
+                avail_size
+            };
+            let mut render_edit = |ui: &mut egui::Ui| {
+                let cur_line_slot = ui.painter().add(egui::Shape::Noop);
+                let out = TextEdit::multiline(text)
+                    .id(id)
+                    .desired_width(target_w)
+                    .min_size(min_sz)
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                        left: 18,
+                        right: 16,
+                        top: 14,
+                        bottom: 32,
+                    }))
+                    .lock_focus(true)
+                    .layouter(&mut layouter)
+                    .show(ui);
+                if out.response.response.has_focus()
+                    && let Some(cr) = out.cursor_range
+                    && cr.primary == cr.secondary
+                {
+                    let spec = crate::theme::current(&ctx);
+                    let c_rect = out
                         .galley
-                        .pos_from_cursor(CCursor::new(c))
-                        .translate(output.galley_pos.to_vec2());
-                    ui.scroll_to_rect(rect.expand2(vec2(0.0, 28.0)), Some(Align::Center));
+                        .pos_from_cursor(cr.primary)
+                        .translate(out.galley_pos.to_vec2());
+                    let band = egui::Rect::from_min_max(
+                        egui::pos2(out.response.response.rect.left(), c_rect.top()),
+                        egui::pos2(out.response.response.rect.right(), c_rect.bottom()),
+                    );
+                    ui.painter().set(
+                        cur_line_slot,
+                        egui::Shape::rect_filled(band, 0.0, spec.editor.current_line_bg),
+                    );
                 }
-                if output.response.changed() {
-                    changed = true;
+                out
+            };
+            let output = if pad > 0.0 {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    render_edit(ui)
+                })
+                .inner
+            } else {
+                render_edit(ui)
+            };
+
+            laid_galley = Some(output.galley.clone());
+            galley_pos_y = output.galley_pos.y;
+            cur_cursor_char = output.cursor_range.map(|cr| cr.primary.index.0);
+            has_focus = output.response.response.has_focus();
+
+            if let Some(c) = scroll_target_char {
+                let rect = output
+                    .galley
+                    .pos_from_cursor(CCursor::new(c))
+                    .translate(output.galley_pos.to_vec2());
+                ui.scroll_to_rect(rect.expand2(vec2(0.0, 28.0)), Some(Align::Center));
+            }
+            if output.response.changed() {
+                changed = true;
+            }
+            let resp = output.response.response;
+            resp.context_menu(|ui| {
+                if ui
+                    .add_enabled(has_selection, egui::Button::new("剪切\tCtrl+X"))
+                    .clicked()
+                {
+                    ctx_action = Some(ContextAction::Cut);
+                    ui.close();
                 }
-                let resp = output.response.response;
-                resp.context_menu(|ui| {
-                    if ui
-                        .add_enabled(has_selection, egui::Button::new("剪切\tCtrl+X"))
-                        .clicked()
-                    {
-                        ctx_action = Some(ContextAction::Cut);
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(has_selection, egui::Button::new("复制\tCtrl+C"))
-                        .clicked()
-                    {
-                        ctx_action = Some(ContextAction::Copy);
-                        ui.close();
-                    }
-                    if ui.button("粘贴\tCtrl+V").clicked() {
-                        ctx_action = Some(ContextAction::Paste);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("纯文本粘贴\tCtrl+Shift+V").clicked() {
-                        ctx_action = Some(ContextAction::Cmd(Command::PastePlain));
-                        ui.close();
-                    }
-                    if ui.button("复制为 Markdown").clicked() {
-                        ctx_action = Some(ContextAction::Cmd(Command::CopyAsMarkdown));
-                        ui.close();
-                    }
-                    if ui.button("复制为 HTML\tCtrl+Shift+C").clicked() {
-                        ctx_action = Some(ContextAction::Cmd(Command::CopyAsHtml));
-                        ui.close();
-                    }
-                });
+                if ui
+                    .add_enabled(has_selection, egui::Button::new("复制\tCtrl+C"))
+                    .clicked()
+                {
+                    ctx_action = Some(ContextAction::Copy);
+                    ui.close();
+                }
+                if ui.button("粘贴\tCtrl+V").clicked() {
+                    ctx_action = Some(ContextAction::Paste);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("纯文本粘贴\tCtrl+Shift+V").clicked() {
+                    ctx_action = Some(ContextAction::Cmd(Command::PastePlain));
+                    ui.close();
+                }
+                if ui.button("复制为 Markdown").clicked() {
+                    ctx_action = Some(ContextAction::Cmd(Command::CopyAsMarkdown));
+                    ui.close();
+                }
+                if ui.button("复制为 HTML\tCtrl+Shift+C").clicked() {
+                    ctx_action = Some(ContextAction::Cmd(Command::CopyAsHtml));
+                    ui.close();
+                }
             });
+        })
+    };
+
+    let new_ed_y = sa_out.state.clamped_offset().y;
+    let new_max_y = (sa_out.content_size.y - sa_out.inner_rect.height()).max(0.0);
+    if let Some(galley) = laid_galley {
+        let offset_at_begin = apply_sync_y.unwrap_or(prev_state_y);
+        let galley_top_in_content = (galley_pos_y + offset_at_begin - sa_out.inner_rect.top()).max(0.0);
+        let rel_y = (new_ed_y - galley_top_in_content).max(0.0);
+        let top_char = galley.cursor_from_pos(vec2(0.0, rel_y)).index.0;
+        top_byte = char_to_byte(&doc.text, top_char);
     }
 
     doc.editor_top_byte = top_byte;
@@ -834,6 +913,49 @@ pub fn show(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig) -> Editor
             ctx.request_repaint();
         }
     }
+
+    let dragging_sb = ctx.dragged_id().is_some_and(|did| did == sa_out.id.with(1usize));
+    let cursor_moved = doc.scroll_sync.has_editor_frame
+        && has_focus
+        && cur_cursor_char.is_some()
+        && cur_cursor_char != doc.scroll_sync.last_editor_cursor_char;
+    doc.scroll_sync.last_editor_cursor_char = cur_cursor_char;
+
+    let edited_in_editor = changed || edited_before_show;
+    let scroll_delta = (new_ed_y - doc.scroll_sync.last_editor_scroll_y).abs();
+    let clamped_by_shrink =
+        new_max_y < doc.scroll_sync.last_editor_max_scroll_y - 0.5 && (new_ed_y - new_max_y).abs() < 0.5;
+    let scroll_moved = apply_sync_y.is_none() && scroll_delta > 0.25 && !clamped_by_shrink;
+    let max_scroll_changed = (new_max_y - doc.scroll_sync.last_editor_max_scroll_y).abs() > 0.5;
+
+    let explicit_user_scroll = wheel_over_editor
+        || dragging_sb
+        || edited_in_editor
+        || scroll_target_char.is_some()
+        || (pointer_pressed_in_editor && scroll_moved);
+
+    if explicit_user_scroll || (cursor_moved && doc.scroll_sync.leader != crate::scroll_sync::ScrollLeader::Preview) {
+        doc.scroll_sync.leader = crate::scroll_sync::ScrollLeader::Editor;
+        doc.scroll_sync.pending_editor_scroll = None;
+        doc.scroll_sync.editor_dirty_sync = true;
+    } else if cursor_moved {
+        doc.scroll_sync.leader = crate::scroll_sync::ScrollLeader::Editor;
+        doc.scroll_sync.pending_editor_scroll = None;
+        if scroll_moved {
+            doc.scroll_sync.editor_dirty_sync = true;
+        }
+    } else if doc.scroll_sync.leader == crate::scroll_sync::ScrollLeader::Editor && (scroll_moved || max_scroll_changed)
+    {
+        doc.scroll_sync.editor_dirty_sync = true;
+    } else if doc.scroll_sync.leader == crate::scroll_sync::ScrollLeader::None && scroll_moved {
+        doc.scroll_sync.leader = crate::scroll_sync::ScrollLeader::Editor;
+        doc.scroll_sync.editor_dirty_sync = true;
+    }
+
+    doc.scroll_sync.has_editor_frame = true;
+    doc.scroll_sync.last_editor_scroll_y = new_ed_y;
+    doc.scroll_sync.last_editor_max_scroll_y = new_max_y;
+    doc.scroll_sync.last_editor_version = doc.version;
 
     let mut command = None;
     if let Some(act) = ctx_action {
@@ -1235,5 +1357,86 @@ mod tests {
             }],
         );
         assert_eq!(doc.text, "- 列表项");
+    }
+
+    #[test]
+    fn synced_editor_follows_preview_without_loop_and_switches_on_user_input() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, crate::theme::ThemeId::ZenHorizon);
+
+        let mut text = String::new();
+        for i in 0..80 {
+            text.push_str(&format!("第 {i} 行内容用于测试编辑区与预览区防循环同步滚动。\n"));
+        }
+        let mut doc = Document::from_file("sync_test.md".into(), text);
+        let cfg = EditorConfig {
+            font_size: 15.0,
+            max_content_width: 0.0,
+            auto_pair: true,
+            auto_pair_in_code: true,
+            paste_html_as_md: false,
+            base_dir: None,
+        };
+
+        let run_step = |doc: &mut Document, events: Vec<Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(480.0, 320.0))),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = show_synced(ui, doc, &cfg, true);
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        run_step(&mut doc, Vec::new());
+        assert!(doc.scroll_sync.last_editor_max_scroll_y > 300.0);
+
+        // 模拟预览区驱动编辑区滚动到文档中后段，主导方必须保持 Preview 且不反向置 dirty
+        let mid_byte = doc.text.len() / 2;
+        doc.scroll_sync.leader = crate::scroll_sync::ScrollLeader::Preview;
+        doc.scroll_sync.editor_dirty_sync = false;
+        doc.scroll_sync.pending_editor_scroll = Some(crate::scroll_sync::PendingEditorScroll {
+            target_byte: mid_byte,
+            preview_scroll_y: 400.0,
+            preview_max_scroll_y: 800.0,
+        });
+        run_step(&mut doc, Vec::new());
+        assert_eq!(doc.scroll_sync.leader, crate::scroll_sync::ScrollLeader::Preview);
+        assert!(!doc.scroll_sync.editor_dirty_sync);
+        assert!(doc.scroll_sync.last_editor_scroll_y > 100.0);
+
+        // 用户在编辑区滚轮滚动后，主导方立即切换回 Editor 并标记需要同步
+        run_step(
+            &mut doc,
+            vec![
+                Event::PointerMoved(egui::pos2(200.0, 160.0)),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -60.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(doc.scroll_sync.leader, crate::scroll_sync::ScrollLeader::Editor);
+        assert!(doc.scroll_sync.editor_dirty_sync);
+
+        // 即使主导方切回 Preview，用户在编辑区输入文字时也会夺回主导权并触发同步
+        doc.scroll_sync.leader = crate::scroll_sync::ScrollLeader::Preview;
+        doc.scroll_sync.editor_dirty_sync = false;
+        ctx.memory_mut(|m| m.request_focus(editor_id(doc.uid)));
+        run_step(&mut doc, Vec::new());
+        doc.scroll_sync.leader = crate::scroll_sync::ScrollLeader::Preview;
+        doc.scroll_sync.editor_dirty_sync = false;
+        run_step(&mut doc, vec![Event::Text("x".into())]);
+        assert_eq!(doc.scroll_sync.leader, crate::scroll_sync::ScrollLeader::Editor);
+        assert!(doc.scroll_sync.editor_dirty_sync);
     }
 }

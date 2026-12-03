@@ -666,6 +666,7 @@ impl eframe::App for MdApp {
                     SidebarAction::Deleted(p) => self.sync_tabs_after_delete(&p),
                     SidebarAction::JumpToOutline { anchor, byte_offset } => {
                         let doc = self.doc_mut();
+                        doc.scroll_sync.reset();
                         doc.preview.scroll_to(anchor);
                         doc.pending_selection = Some(byte_offset..byte_offset);
                         doc.scroll_to_selection = true;

@@ -7,11 +7,12 @@ use crate::editor::{self, EditorConfig};
 use crate::find::{self, FindAction};
 use crate::manual::{ManualAction, ManualViewCfg, SettingDep};
 use crate::preview::PreviewOptions;
+use crate::scroll_sync::{self, PendingEditorScroll, ScrollLeader};
 use crate::settings::ViewMode;
 use crate::theme::{self, DividerStyle, PANE_INSET};
 use crate::welcome::{self, WelcomeAction};
 use crate::winutil;
-use eframe::egui::{self, Align, Frame, Margin, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, CursorIcon, Frame, Margin, Rect, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use std::path::Path;
 
 impl MdApp {
@@ -35,7 +36,17 @@ impl MdApp {
 
                 let avail = ui.available_rect_before_wrap();
                 let render_pane = |ui: &mut egui::Ui, outer_rect: Rect, body: &mut dyn FnMut(&mut egui::Ui)| {
-                    let inner_rect = outer_rect.shrink(PANE_INSET);
+                    let mut inner_rect = outer_rect.shrink(PANE_INSET);
+                    if inner_rect.max.x < inner_rect.min.x {
+                        let cx = outer_rect.center().x;
+                        inner_rect.min.x = cx;
+                        inner_rect.max.x = cx;
+                    }
+                    if inner_rect.max.y < inner_rect.min.y {
+                        let cy = outer_rect.center().y;
+                        inner_rect.min.y = cy;
+                        inner_rect.max.y = cy;
+                    }
                     if let DividerStyle::GlassInset {
                         plate_bg,
                         rim_stroke,
@@ -47,11 +58,13 @@ impl MdApp {
                         ui.painter().rect_filled(inner_rect, radius, plate_bg);
                         ui.painter()
                             .rect_stroke(inner_rect, radius, Stroke::new(1.0, rim_stroke), StrokeKind::Inside);
-                        ui.painter().hline(
-                            (inner_rect.left() + radius)..=(inner_rect.right() - radius),
-                            inner_rect.top() + 0.6,
-                            Stroke::new(1.0, top_highlight),
-                        );
+                        if inner_rect.width() > radius * 2.0 {
+                            ui.painter().hline(
+                                (inner_rect.left() + radius)..=(inner_rect.right() - radius),
+                                inner_rect.top() + 0.6,
+                                Stroke::new(1.0, top_highlight),
+                            );
+                        }
                     }
                     let mut child = ui.new_child(
                         UiBuilder::new()
@@ -98,27 +111,88 @@ impl MdApp {
                         render_pane(ui, avail, &mut |ui| self.preview_pane(ui));
                     }
                     ViewMode::Split => {
-                        let mid_x = avail.center().x.round();
+                        let mid_x =
+                            scroll_sync::split_divider_x(avail.left(), avail.width(), self.settings.split_ratio);
                         let left_rect = Rect::from_min_max(avail.min, pos2(mid_x, avail.max.y));
                         let right_rect = Rect::from_min_max(pos2(mid_x, avail.min.y), avail.max);
                         render_pane(ui, left_rect, &mut |ui| self.editor_pane(ui));
                         render_pane(ui, right_rect, &mut |ui| self.preview_pane(ui));
 
+                        let half = scroll_sync::SPLIT_DIVIDER_HIT_HALF_PX;
+                        let hit_rect = Rect::from_min_max(
+                            pos2((mid_x - half).max(avail.left()), avail.top()),
+                            pos2((mid_x + half).min(avail.right()), avail.bottom()),
+                        );
+                        let div_resp = ui.interact(
+                            hit_rect,
+                            ui.make_persistent_id("split_divider"),
+                            Sense::click_and_drag(),
+                        );
+                        let is_hovered = div_resp.hovered();
+                        let is_dragged = div_resp.dragged();
+                        if is_hovered || is_dragged {
+                            ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        }
+                        if div_resp.double_clicked() {
+                            self.settings.split_ratio = scroll_sync::DEFAULT_SPLIT_RATIO;
+                        } else if is_dragged
+                            && div_resp.drag_delta().x != 0.0
+                            && let Some(pos) = div_resp.interact_pointer_pos().or_else(|| ctx.pointer_latest_pos())
+                        {
+                            self.settings.split_ratio =
+                                scroll_sync::split_ratio_from_pointer(pos.x, avail.left(), avail.width());
+                        }
+
+                        let feedback_color = if is_dragged {
+                            spec.accent
+                        } else if is_hovered {
+                            spec.muted_fg
+                        } else {
+                            spec.border
+                        };
                         match spec.divider {
                             DividerStyle::Dotted { color, step } => {
-                                theme::paint_dotted_vline(
-                                    ui.painter(),
-                                    mid_x,
-                                    avail.top(),
-                                    avail.bottom(),
-                                    color,
-                                    step,
-                                );
+                                if is_dragged {
+                                    ui.painter()
+                                        .vline(mid_x, avail.y_range(), Stroke::new(2.0, spec.accent));
+                                } else {
+                                    let c = if is_hovered { spec.muted_fg } else { color };
+                                    theme::paint_dotted_vline(
+                                        ui.painter(),
+                                        mid_x,
+                                        avail.top(),
+                                        avail.bottom(),
+                                        c,
+                                        step,
+                                    );
+                                }
                             }
                             DividerStyle::Solid(color) => {
-                                ui.painter().vline(mid_x, avail.y_range(), Stroke::new(1.0, color));
+                                let stroke = if is_dragged {
+                                    Stroke::new(2.0, spec.accent)
+                                } else if is_hovered {
+                                    Stroke::new(2.0, spec.muted_fg)
+                                } else {
+                                    Stroke::new(1.0, color)
+                                };
+                                ui.painter().vline(mid_x, avail.y_range(), stroke);
                             }
-                            DividerStyle::GlassInset { .. } => {}
+                            DividerStyle::GlassInset { top_highlight, .. } => {
+                                if is_dragged || is_hovered {
+                                    let c = if is_dragged { spec.accent } else { top_highlight };
+                                    let w = if is_dragged { 2.0 } else { 1.5 };
+                                    let y_top = avail.top() + PANE_INSET;
+                                    let y_bot = (avail.bottom() - PANE_INSET).max(y_top);
+                                    ui.painter().vline(mid_x, y_top..=y_bot, Stroke::new(w, c));
+                                }
+                            }
+                        }
+                        if is_hovered || is_dragged {
+                            let grip_h = 36.0_f32.min((avail.height() - 16.0).max(0.0));
+                            if grip_h > 4.0 {
+                                let grip = Rect::from_center_size(pos2(mid_x, avail.center().y), vec2(4.0, grip_h));
+                                ui.painter().rect_filled(grip, 2.0, feedback_color);
+                            }
                         }
                     }
                 }
@@ -127,6 +201,8 @@ impl MdApp {
 
     fn editor_pane(&mut self, ui: &mut egui::Ui) {
         self.editor_rect = ui.max_rect();
+        let sync_enabled = self.settings.sync_scroll;
+        let apply_sync = sync_enabled && self.settings.mode == ViewMode::Split;
         let cfg = EditorConfig {
             font_size: self.settings.editor_font_size,
             max_content_width: self.settings.max_content_width,
@@ -135,7 +211,10 @@ impl MdApp {
             paste_html_as_md: self.settings.paste_html_as_md,
             base_dir: self.doc().base_dir().map(Path::to_path_buf),
         };
-        let out = editor::show(ui, self.doc_mut(), &cfg);
+        if !sync_enabled {
+            self.doc_mut().scroll_sync.clear_pending();
+        }
+        let out = editor::show_synced(ui, self.doc_mut(), &cfg, apply_sync);
         if !out.pending_images.is_empty() {
             let ctx = ui.ctx().clone();
             for pending in out.pending_images {
@@ -161,6 +240,8 @@ impl MdApp {
         let opts = self.parse_opts();
         let code_line_numbers = self.settings.code_line_numbers;
         let max_content_width = self.settings.max_content_width;
+        let sync_enabled = self.settings.sync_scroll;
+        let is_split = self.settings.mode == ViewMode::Split;
         let ctx = ui.ctx().clone();
 
         let actions = {
@@ -175,8 +256,49 @@ impl MdApp {
                 immediate: true,
             };
             doc.ensure_parsed(&ctx, &pcfg);
+            let parsed_synced = doc.parsed.is_synced_with(doc.version);
+            if !sync_enabled {
+                doc.scroll_sync.clear_pending();
+            }
             let base = doc.base_dir().map(Path::to_path_buf);
+            let editor_top_byte = doc.editor_top_byte;
+            let doc_version = doc.version;
+            let doc_text_len = doc.text.len();
             if let Some((parsed_doc, th, key)) = doc.parsed.get() {
+                let mut pre_sync_y = None;
+                if sync_enabled
+                    && parsed_synced
+                    && doc.scroll_sync.leader == ScrollLeader::Editor
+                    && !doc.preview.has_pending_nav()
+                {
+                    let should_sync_now = is_split
+                        || doc.scroll_sync.editor_dirty_sync
+                        || doc.scroll_sync.pending_preview_scroll_y.is_some();
+                    if should_sync_now {
+                        if let Some(pending_y) = doc.scroll_sync.pending_preview_scroll_y.take() {
+                            pre_sync_y = Some(pending_y);
+                        } else if (doc.scroll_sync.editor_dirty_sync
+                            || doc.scroll_sync.last_synced_version != doc_version)
+                            && doc.preview.can_precompute_sync(
+                                key,
+                                th,
+                                code_line_numbers,
+                                ctx.pixels_per_point(),
+                                parsed_doc.blocks.len(),
+                            )
+                        {
+                            pre_sync_y = Some(scroll_sync::editor_to_preview_scroll(
+                                editor_top_byte,
+                                doc.scroll_sync.last_editor_scroll_y,
+                                doc.scroll_sync.last_editor_max_scroll_y,
+                                &parsed_doc.block_ranges,
+                                doc.preview.cum_heights(),
+                                doc.preview.last_max_scroll_y(),
+                            ));
+                        }
+                    }
+                }
+
                 let preview_opts = PreviewOptions {
                     base_dir: base.as_deref(),
                     code_line_numbers,
@@ -184,14 +306,74 @@ impl MdApp {
                     allow_local_open: true,
                     pending_images: Some(pending_imgs.as_slice()),
                 };
-                doc.preview.ui(ui, doc.uid, parsed_doc, th, key, preview_opts)
+                let out = doc
+                    .preview
+                    .ui_synced(ui, doc.uid, parsed_doc, th, key, preview_opts, pre_sync_y);
+
+                doc.scroll_sync.has_preview_frame = true;
+                doc.scroll_sync.last_preview_scroll_y = out.scroll_y;
+                doc.scroll_sync.last_preview_max_scroll_y = out.max_scroll_y;
+
+                if sync_enabled && parsed_synced {
+                    let preview_drove = out.user_scrolled
+                        || (doc.scroll_sync.leader == ScrollLeader::Preview
+                            && out.scroll_moved
+                            && !out.programmatic_applied);
+                    if preview_drove {
+                        doc.scroll_sync.leader = ScrollLeader::Preview;
+                        doc.scroll_sync.editor_dirty_sync = false;
+                        doc.scroll_sync.pending_preview_scroll_y = None;
+                        let target_byte = scroll_sync::preview_scroll_to_byte(
+                            out.scroll_y,
+                            out.max_scroll_y,
+                            &parsed_doc.block_ranges,
+                            doc.preview.cum_heights(),
+                            doc_text_len,
+                        );
+                        doc.scroll_sync.pending_editor_scroll = Some(PendingEditorScroll {
+                            target_byte,
+                            preview_scroll_y: out.scroll_y,
+                            preview_max_scroll_y: out.max_scroll_y,
+                        });
+                        if is_split {
+                            ctx.request_repaint();
+                        }
+                    } else if doc.scroll_sync.leader == ScrollLeader::Editor
+                        && !out.had_pending_nav
+                        && (is_split || doc.scroll_sync.editor_dirty_sync || pre_sync_y.is_some())
+                        && (doc.scroll_sync.editor_dirty_sync
+                            || doc.scroll_sync.last_synced_version != doc_version
+                            || out.layout_changed
+                            || pre_sync_y.is_some())
+                    {
+                        let fresh_target_y = scroll_sync::editor_to_preview_scroll(
+                            editor_top_byte,
+                            doc.scroll_sync.last_editor_scroll_y,
+                            doc.scroll_sync.last_editor_max_scroll_y,
+                            &parsed_doc.block_ranges,
+                            doc.preview.cum_heights(),
+                            out.max_scroll_y,
+                        );
+                        doc.scroll_sync.editor_dirty_sync = false;
+                        doc.scroll_sync.last_synced_version = doc_version;
+                        if (fresh_target_y - out.scroll_y).abs() > 0.5 {
+                            doc.scroll_sync.pending_preview_scroll_y = Some(fresh_target_y);
+                            ctx.request_repaint();
+                        } else {
+                            doc.scroll_sync.pending_preview_scroll_y = None;
+                        }
+                    }
+                }
+                out.actions
             } else {
                 Default::default()
             }
         };
 
         if let Some(off) = actions.toggle_task {
-            self.doc_mut().toggle_task(off);
+            let doc = self.doc_mut();
+            doc.toggle_task(off);
+            doc.scroll_sync.ignore_version_for_editor = Some(doc.version);
         }
         if let Some(p) = actions.open_file {
             self.open_file(p);

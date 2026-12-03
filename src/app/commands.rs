@@ -73,6 +73,7 @@ impl MdApp {
                     .unwrap_or(0);
                 doc.preview.scroll_to_block(block_idx);
             }
+            doc.scroll_sync.reset();
             let prev = doc.view_before_source.take().unwrap_or(ViewMode::Split);
             self.settings.mode = prev;
         } else {
@@ -95,6 +96,7 @@ impl MdApp {
                 doc.pending_selection = Some(r.start..r.start);
                 doc.scroll_to_selection = true;
             }
+            doc.scroll_sync.reset();
             doc.view_before_source = Some(cur_mode);
             self.settings.mode = ViewMode::Edit;
         }

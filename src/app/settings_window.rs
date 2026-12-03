@@ -337,6 +337,16 @@ impl MdApp {
                                 );
                                 dialog::setting_toggle_row(
                                     ui,
+                                    "toggle_sync_scroll",
+                                    "分屏同步滚动",
+                                    &mut self.settings.sync_scroll,
+                                    true,
+                                    0,
+                                    Some("分屏模式下编辑区与预览区按对应内容位置双向同步滚动"),
+                                    |_| {},
+                                );
+                                dialog::setting_toggle_row(
+                                    ui,
                                     "toggle_auto_pair",
                                     "自动闭合括号与引号",
                                     &mut self.settings.auto_pair,
