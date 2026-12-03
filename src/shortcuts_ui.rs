@@ -15,6 +15,7 @@ const RESET_CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
 const CATEGORY_ORDER: &[&str] = &[
     "文件与标签",
     "编辑与剪贴板",
+    "Markdown 格式化",
     "视图与字号",
     "侧边栏",
     "外观与主题",
@@ -882,6 +883,18 @@ mod tests {
             assert!(
                 last_repaint_delay > Duration::from_secs(1),
                 "zoom={zoom} idle dialog should not request continuous repaint: {last_repaint_delay:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn all_command_categories_are_listed_in_category_order() {
+        for &cmd in Command::ALL {
+            assert!(
+                CATEGORY_ORDER.contains(&cmd.category()),
+                "category {:?} of {:?} missing from CATEGORY_ORDER",
+                cmd.category(),
+                cmd.id()
             );
         }
     }

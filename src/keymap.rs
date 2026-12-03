@@ -547,4 +547,40 @@ mod tests {
         let (caps, len) = single.keycaps();
         assert_eq!(&caps[..len], &["F1"]);
     }
+
+    #[test]
+    fn default_shortcuts_have_no_conflicts_and_unique_ids() {
+        use std::collections::{HashMap, HashSet};
+
+        let mut ids = HashSet::new();
+        let mut labels = HashSet::new();
+        let mut by_sc: HashMap<Shortcut, Command> = HashMap::new();
+
+        for &cmd in Command::ALL {
+            assert!(ids.insert(cmd.id()), "duplicate command id: {}", cmd.id());
+            assert!(labels.insert(cmd.label()), "duplicate command label: {}", cmd.label());
+            assert_eq!(Command::from_id(cmd.id()), Some(cmd));
+            if let Some(sc) = cmd.default_shortcut()
+                && let Some(prev) = by_sc.insert(sc, cmd)
+            {
+                panic!("default shortcut conflict {sc}: {:?} vs {:?}", prev.id(), cmd.id());
+            }
+        }
+
+        let km = Keymap::default();
+        for &cmd in Command::ALL {
+            if let Some(sc) = km.shortcut(cmd) {
+                assert_eq!(km.find_conflict(cmd, sc), None);
+            }
+        }
+        // 核心既有快捷键保持不变
+        assert_eq!(
+            km.shortcut(Command::ToggleSidebar),
+            Some(Shortcut::new(true, false, false, Key::B))
+        );
+        assert_eq!(
+            km.shortcut(Command::OpenShortcuts),
+            Some(Shortcut::new(true, false, false, Key::K))
+        );
+    }
 }

@@ -275,6 +275,16 @@ impl MdApp {
         }
     }
 
+    pub(super) fn run_editor_format(&mut self, ctx: &egui::Context, f: impl FnOnce(&egui::Context, &mut Document)) {
+        if self.settings.mode == ViewMode::Preview {
+            self.settings.mode = ViewMode::Split;
+        }
+        let doc = self.doc_mut();
+        f(ctx, doc);
+        let ed_id = editor::editor_id(doc.uid);
+        ctx.memory_mut(|m| m.request_focus(ed_id));
+    }
+
     pub fn run_command(&mut self, ctx: &egui::Context, cmd: Command) {
         if self.doc().is_special() && !cmd.enabled_on_manual() {
             return;
@@ -318,8 +328,32 @@ impl MdApp {
             Command::Replace => self.open_find(ctx, true),
             Command::FindNext => self.step_find(ctx, true),
             Command::FindPrev => self.step_find(ctx, false),
-            Command::InlineCode => editor::toggle_inline_code(ctx, self.doc_mut()),
-            Command::CodeBlock => editor::insert_code_block(ctx, self.doc_mut()),
+            Command::Bold => self.run_editor_format(ctx, editor::toggle_bold),
+            Command::Italic => self.run_editor_format(ctx, editor::toggle_italic),
+            Command::Strikethrough => self.run_editor_format(ctx, editor::toggle_strikethrough),
+            Command::Highlight => self.run_editor_format(ctx, editor::toggle_highlight),
+            Command::InlineCode => self.run_editor_format(ctx, editor::toggle_inline_code),
+            Command::CodeBlock => self.run_editor_format(ctx, editor::insert_code_block),
+            Command::InsertLink => self.run_editor_format(ctx, editor::insert_link),
+            Command::InsertImage => self.run_editor_format(ctx, editor::insert_image),
+            Command::Heading1 => self.run_editor_format(ctx, |c, d| editor::toggle_heading(c, d, 1)),
+            Command::Heading2 => self.run_editor_format(ctx, |c, d| editor::toggle_heading(c, d, 2)),
+            Command::Heading3 => self.run_editor_format(ctx, |c, d| editor::toggle_heading(c, d, 3)),
+            Command::Heading4 => self.run_editor_format(ctx, |c, d| editor::toggle_heading(c, d, 4)),
+            Command::Heading5 => self.run_editor_format(ctx, |c, d| editor::toggle_heading(c, d, 5)),
+            Command::Heading6 => self.run_editor_format(ctx, |c, d| editor::toggle_heading(c, d, 6)),
+            Command::HeadingPromote => self.run_editor_format(ctx, editor::promote_heading),
+            Command::HeadingDemote => self.run_editor_format(ctx, editor::demote_heading),
+            Command::BlockQuote => self.run_editor_format(ctx, editor::toggle_blockquote),
+            Command::OrderedList => self.run_editor_format(ctx, editor::toggle_ordered_list),
+            Command::BulletList => self.run_editor_format(ctx, editor::toggle_bullet_list),
+            Command::TaskList => self.run_editor_format(ctx, editor::toggle_task_list),
+            Command::InsertTable => {
+                if self.settings.mode == ViewMode::Preview {
+                    self.settings.mode = ViewMode::Split;
+                }
+                self.table_dialog_open = true;
+            }
             Command::ToggleSidebar => self.settings.sidebar_open = !self.settings.sidebar_open,
             Command::SidebarFiles => {
                 self.settings.sidebar_open = true;
@@ -409,6 +443,7 @@ impl MdApp {
             && self.confirm.is_none()
             && self.error.is_none()
             && !self.export_dialog_open
+            && !self.table_dialog_open
             && self.pending_decode_fallback.is_empty()
             && self.pending_large_file_confirm.is_empty()
             && self.pending_utf8_save.is_none()
@@ -468,15 +503,24 @@ impl MdApp {
             || !self.pending_large_file_confirm.is_empty()
             || self.pending_utf8_save.is_some()
             || self.pending_overwrite_save.is_some();
+        if self.table_dialog_open
+            && !other_blocking_overlay
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.table_dialog_open = false;
+            return;
+        }
         if self.recovery_dialog_open
             && !other_blocking_overlay
+            && !self.table_dialog_open
             && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.recovery_dialog_open = false;
             return;
         }
-        let blocking_overlay = other_blocking_overlay || self.recovery_dialog_open;
+        let blocking_overlay = other_blocking_overlay || self.recovery_dialog_open || self.table_dialog_open;
         let mut has_conflict = self.shortcuts_ui.has_conflict();
         if dialog::handle_dialogs_escape(
             ctx,
@@ -493,7 +537,7 @@ impl MdApp {
             }
             return;
         }
-        if self.recovery_dialog_open {
+        if self.recovery_dialog_open || self.table_dialog_open {
             return;
         }
         let cmds = ctx.input_mut(|i| self.keymap.match_and_consume(&mut i.events));

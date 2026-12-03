@@ -33,6 +33,10 @@ pub fn recovery_dialog_id() -> Id {
     Id::unique("thundermd_recovery_dialog")
 }
 
+pub fn table_dialog_id() -> Id {
+    Id::unique("thundermd_table_dialog")
+}
+
 fn backdrop_area_id() -> Id {
     Id::unique("thundermd_dialog_backdrop")
 }

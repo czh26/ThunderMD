@@ -239,7 +239,50 @@ impl MdApp {
                     }
                 }
                 ui.separator();
-                for cmd in [Command::InlineCode, Command::CodeBlock] {
+                for cmd in [
+                    Command::Bold,
+                    Command::Italic,
+                    Command::Strikethrough,
+                    Command::Highlight,
+                    Command::InlineCode,
+                ] {
+                    if self.menu_btn(ui, cmd) {
+                        pending_cmd = Some(cmd);
+                        ui.close();
+                    }
+                }
+                ui.menu_button("标题", |ui| {
+                    for cmd in [
+                        Command::Heading1,
+                        Command::Heading2,
+                        Command::Heading3,
+                        Command::Heading4,
+                        Command::Heading5,
+                        Command::Heading6,
+                    ] {
+                        if self.menu_btn(ui, cmd) {
+                            pending_cmd = Some(cmd);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    for cmd in [Command::HeadingPromote, Command::HeadingDemote] {
+                        if self.menu_btn(ui, cmd) {
+                            pending_cmd = Some(cmd);
+                            ui.close();
+                        }
+                    }
+                });
+                for cmd in [
+                    Command::BlockQuote,
+                    Command::BulletList,
+                    Command::OrderedList,
+                    Command::TaskList,
+                    Command::CodeBlock,
+                    Command::InsertLink,
+                    Command::InsertImage,
+                    Command::InsertTable,
+                ] {
                     if self.menu_btn(ui, cmd) {
                         pending_cmd = Some(cmd);
                         ui.close();
