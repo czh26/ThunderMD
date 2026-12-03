@@ -24,6 +24,7 @@ mod keymap;
 mod manual;
 mod markdown;
 mod media;
+mod palette;
 mod preview;
 mod settings;
 mod shortcuts_ui;

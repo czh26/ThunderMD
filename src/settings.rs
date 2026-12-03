@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_RECENT_FILES: usize = 20;
+pub const MAX_RECENT_COMMANDS: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentFile {
@@ -107,6 +108,9 @@ pub struct Settings {
     /// 最近打开/保存的文件记录（置顶项优先）
     #[serde(default)]
     pub recent_files: Vec<RecentFile>,
+    /// 最近执行过的命令 id（按最近使用倒序排列，最多 20 条）
+    #[serde(default)]
+    pub recent_commands: Vec<String>,
     /// 导出 HTML 时跟随当前主题（关闭则固定为浅色主题 01 无界疾风）
     #[serde(default = "default_true")]
     pub export_follow_theme: bool,
@@ -161,6 +165,7 @@ impl Default for Settings {
             stats_exclude_syntax: true,
             keybindings: BTreeMap::new(),
             recent_files: Vec::new(),
+            recent_commands: Vec::new(),
             export_follow_theme: true,
             export_embed_images: false,
             export_sanitize_raw_html: false,
@@ -194,6 +199,12 @@ impl Settings {
                 self.recent_files.pop();
             }
         }
+    }
+
+    pub fn record_recent_command(&mut self, id: &str) {
+        self.recent_commands.retain(|c| c != id);
+        self.recent_commands.insert(0, id.to_string());
+        self.recent_commands.truncate(MAX_RECENT_COMMANDS);
     }
 
     pub fn record_recent_file(&mut self, path: &Path) {
@@ -476,5 +487,23 @@ mod tests {
         let json = serde_json::to_string(&custom).unwrap();
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.auto_backup_interval_secs, 120);
+    }
+
+    #[test]
+    fn recent_commands_defaults_dedups_and_caps_at_20() {
+        let mut empty: Settings = serde_json::from_str("{}").unwrap();
+        assert!(empty.recent_commands.is_empty());
+
+        for i in 0..25 {
+            empty.record_recent_command(&format!("cmd_{i}"));
+        }
+        assert_eq!(empty.recent_commands.len(), MAX_RECENT_COMMANDS);
+        assert_eq!(empty.recent_commands[0], "cmd_24");
+        assert_eq!(empty.recent_commands[19], "cmd_5");
+
+        empty.record_recent_command("cmd_10");
+        assert_eq!(empty.recent_commands.len(), MAX_RECENT_COMMANDS);
+        assert_eq!(empty.recent_commands[0], "cmd_10");
+        assert_eq!(empty.recent_commands.iter().filter(|c| *c == "cmd_10").count(), 1);
     }
 }

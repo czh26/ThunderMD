@@ -73,6 +73,10 @@ pub(crate) fn path_affects_articles(
 }
 
 impl SidebarState {
+    pub fn watch_root(&self) -> Option<&Path> {
+        self.watch_root.as_deref()
+    }
+
     pub fn take_watcher_warning(&mut self) -> bool {
         std::mem::take(&mut self.pending_watcher_warning)
     }

@@ -4,6 +4,7 @@ use crate::keymap::Shortcut;
 use eframe::egui::Key;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+#[allow(clippy::enum_variant_names)]
 pub enum Command {
     NewTab,
     CloseTab,
@@ -50,6 +51,8 @@ pub enum Command {
     SetDefaultEditor,
     OpenWelcome,
     OpenManual,
+    CommandPalette,
+    QuickOpen,
 }
 
 impl Command {
@@ -61,6 +64,7 @@ impl Command {
         Self::PrevTab,
         Self::New,
         Self::Open,
+        Self::QuickOpen,
         Self::OpenFolder,
         Self::Save,
         Self::SaveAs,
@@ -94,6 +98,7 @@ impl Command {
         Self::Theme03,
         Self::Theme04,
         Self::Theme05,
+        Self::CommandPalette,
         Self::OpenShortcuts,
         Self::OpenSettings,
         Self::SetDefaultEditor,
@@ -148,6 +153,8 @@ impl Command {
             Self::SetDefaultEditor => "set_default_editor",
             Self::OpenWelcome => "open_welcome",
             Self::OpenManual => "open_manual",
+            Self::CommandPalette => "command_palette",
+            Self::QuickOpen => "quick_open",
         }
     }
 
@@ -202,6 +209,60 @@ impl Command {
             Self::SetDefaultEditor => "设为默认 Markdown 编辑器",
             Self::OpenWelcome => "欢迎主页",
             Self::OpenManual => "语法说明书",
+            Self::CommandPalette => "命令面板…",
+            Self::QuickOpen => "快速打开文件…",
+        }
+    }
+
+    pub fn english_alias(self) -> &'static str {
+        match self {
+            Self::NewTab => "new tab",
+            Self::CloseTab => "close tab",
+            Self::ReopenClosedTab => "reopen closed tab",
+            Self::NextTab => "next tab",
+            Self::PrevTab => "previous tab",
+            Self::New => "new document",
+            Self::Open => "open file",
+            Self::OpenFolder => "open folder",
+            Self::Save => "save",
+            Self::SaveAs => "save as",
+            Self::ImportHtml => "import html",
+            Self::ExportHtml => "export html",
+            Self::ExportHtmlFragment => "export html fragment",
+            Self::Quit => "quit exit",
+            Self::ViewEdit => "view edit",
+            Self::ViewSplit => "view split",
+            Self::ViewPreview => "view preview",
+            Self::ToggleSourceMode => "toggle source mode",
+            Self::Find => "find search",
+            Self::Replace => "replace",
+            Self::FindNext => "find next",
+            Self::FindPrev => "find previous",
+            Self::ToggleSidebar => "toggle sidebar",
+            Self::SidebarFiles => "sidebar files",
+            Self::SidebarArticles => "sidebar articles",
+            Self::SidebarOutline => "sidebar outline",
+            Self::InlineCode => "inline code",
+            Self::CodeBlock => "code block",
+            Self::CopyAsMarkdown => "copy as markdown",
+            Self::CopyAsHtml => "copy as html",
+            Self::PastePlain => "paste plain text",
+            Self::FontBigger => "increase font size",
+            Self::FontSmaller => "decrease font size",
+            Self::FontReset => "reset font size",
+            Self::ToggleDayNight => "toggle day night theme",
+            Self::Theme01 => "theme 01 zen horizon",
+            Self::Theme02 => "theme 02 scarlet streak",
+            Self::Theme03 => "theme 03 atelier contrast",
+            Self::Theme04 => "theme 04 carbon gold",
+            Self::Theme05 => "theme 05 titanium glass",
+            Self::OpenShortcuts => "keyboard shortcuts",
+            Self::OpenSettings => "open settings",
+            Self::SetDefaultEditor => "set default editor",
+            Self::OpenWelcome => "open welcome",
+            Self::OpenManual => "open manual syntax",
+            Self::CommandPalette => "command palette",
+            Self::QuickOpen => "quick open",
         }
     }
 
@@ -214,6 +275,7 @@ impl Command {
             | Self::PrevTab
             | Self::New
             | Self::Open
+            | Self::QuickOpen
             | Self::OpenFolder
             | Self::Save
             | Self::SaveAs
@@ -241,7 +303,7 @@ impl Command {
             Self::ToggleDayNight | Self::Theme01 | Self::Theme02 | Self::Theme03 | Self::Theme04 | Self::Theme05 => {
                 "外观与主题"
             }
-            Self::OpenShortcuts | Self::OpenSettings | Self::SetDefaultEditor => "设置",
+            Self::CommandPalette | Self::OpenShortcuts | Self::OpenSettings | Self::SetDefaultEditor => "设置",
             Self::OpenWelcome | Self::OpenManual => "帮助",
         }
     }
@@ -257,6 +319,7 @@ impl Command {
             Self::PrevTab => ctrl_shift(Key::Tab),
             Self::New => ctrl(Key::N),
             Self::Open => ctrl(Key::O),
+            Self::QuickOpen => ctrl(Key::P),
             Self::OpenFolder => ctrl_shift(Key::O),
             Self::Save => ctrl(Key::S),
             Self::SaveAs => ctrl_shift(Key::S),
@@ -283,6 +346,7 @@ impl Command {
             Self::FontReset => ctrl(Key::Num0),
             Self::ToggleDayNight => ctrl_shift(Key::D),
             Self::Theme01 | Self::Theme02 | Self::Theme03 | Self::Theme04 | Self::Theme05 => None,
+            Self::CommandPalette => ctrl_shift(Key::P),
             Self::OpenShortcuts => ctrl(Key::K),
             Self::OpenSettings => ctrl(Key::Comma),
             Self::SetDefaultEditor | Self::OpenWelcome => None,
@@ -311,5 +375,38 @@ impl Command {
                 | Self::CopyAsHtml
                 | Self::PastePlain
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn palette_and_quick_open_metadata_and_unique_aliases() {
+        assert_eq!(Command::CommandPalette.id(), "command_palette");
+        assert_eq!(Command::CommandPalette.label(), "命令面板…");
+        assert_eq!(Command::CommandPalette.english_alias(), "command palette");
+        assert_eq!(
+            Command::CommandPalette.default_shortcut(),
+            Some(Shortcut::new(true, true, false, Key::P))
+        );
+        assert!(Command::CommandPalette.enabled_on_manual());
+
+        assert_eq!(Command::QuickOpen.id(), "quick_open");
+        assert_eq!(Command::QuickOpen.label(), "快速打开文件…");
+        assert_eq!(Command::QuickOpen.english_alias(), "quick open");
+        assert_eq!(
+            Command::QuickOpen.default_shortcut(),
+            Some(Shortcut::new(true, false, false, Key::P))
+        );
+        assert!(Command::QuickOpen.enabled_on_manual());
+
+        let mut ids = HashSet::new();
+        for &cmd in Command::ALL {
+            assert!(ids.insert(cmd.id()), "duplicate command id: {}", cmd.id());
+            assert!(!cmd.english_alias().trim().is_empty(), "empty alias for {:?}", cmd);
+        }
     }
 }

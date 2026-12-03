@@ -427,6 +427,7 @@ mod tests {
             max_content_width: 0.0,
             allow_local_open: true,
             pending_images: None,
+            highlight_block: None,
         };
         let mut run_prev = |d: &crate::markdown::Doc, key: u64| {
             let raw = egui::RawInput {

@@ -69,21 +69,29 @@ impl MdApp {
 
                 self.external_change_banner_ui(ui);
 
-                if self.settings.mode != ViewMode::Preview {
-                    let find_action = find::bar_ui(ui, &mut self.doc_mut().find);
-                    if let Some(act) = find_action {
-                        match act {
-                            FindAction::JumpTo(r) => {
+                let allow_replace = self.settings.mode != ViewMode::Preview;
+                let find_action = find::bar_ui(ui, &mut self.doc_mut().find, allow_replace);
+                if let Some(act) = find_action {
+                    match act {
+                        FindAction::JumpTo(r) => {
+                            if self.settings.mode == ViewMode::Preview {
+                                self.sync_preview_to_find_match(&ctx, r);
+                            } else {
                                 let doc = self.doc_mut();
                                 doc.pending_selection = Some(r);
                                 doc.scroll_to_selection = true;
                             }
-                            FindAction::ReplaceCurrent => self.replace_current(&ctx),
-                            FindAction::ReplaceAll => self.replace_all(&ctx),
-                            FindAction::Close => {
+                        }
+                        FindAction::ReplaceCurrent => self.replace_current(&ctx),
+                        FindAction::ReplaceAll => self.replace_all(&ctx),
+                        FindAction::Close => {
+                            let doc_uid = {
                                 let doc = self.doc_mut();
                                 doc.find.open = false;
-                                ctx.memory_mut(|m| m.request_focus(editor::editor_id(doc.uid)));
+                                doc.uid
+                            };
+                            if self.settings.mode != ViewMode::Preview {
+                                ctx.memory_mut(|m| m.request_focus(editor::editor_id(doc_uid)));
                             }
                         }
                     }
@@ -165,6 +173,7 @@ impl MdApp {
 
         let actions = {
             let pending_imgs = &self.pending_image_saves;
+            let preview_find_mode = self.settings.mode == ViewMode::Preview;
             let doc = &mut self.docs[self.active];
             let pcfg = ParseConfig {
                 theme,
@@ -176,13 +185,19 @@ impl MdApp {
             };
             doc.ensure_parsed(&ctx, &pcfg);
             let base = doc.base_dir().map(Path::to_path_buf);
+            let find_cur = (preview_find_mode && doc.find.open)
+                .then(|| doc.find.current_range())
+                .flatten();
             if let Some((parsed_doc, th, key)) = doc.parsed.get() {
+                let highlight_block =
+                    find_cur.and_then(|r| super::commands::block_index_for_byte_range(&parsed_doc.block_ranges, &r));
                 let preview_opts = PreviewOptions {
                     base_dir: base.as_deref(),
                     code_line_numbers,
                     max_content_width,
                     allow_local_open: true,
                     pending_images: Some(pending_imgs.as_slice()),
+                    highlight_block,
                 };
                 doc.preview.ui(ui, doc.uid, parsed_doc, th, key, preview_opts)
             } else {
@@ -210,7 +225,8 @@ impl MdApp {
             || self.pending_utf8_save.is_some()
             || self.pending_overwrite_save.is_some()
             || self.recovery_dialog_open
-            || self.stats_popup_open;
+            || self.stats_popup_open
+            || self.palette.open;
         let cfg = ManualViewCfg {
             editor_font_size: self.settings.editor_font_size,
             editor_font_family: &self.settings.editor_font_family,

@@ -547,7 +547,8 @@ impl MdApp {
     }
 
     pub(super) fn recovery_dialog_window(&mut self, ctx: &egui::Context) {
-        let backdrop_active = self.recovery_dialog_open && !self.settings_open && !self.shortcuts_ui.open;
+        let backdrop_active =
+            self.recovery_dialog_open && !self.settings_open && !self.shortcuts_ui.open && !self.palette.open;
         dialog::paint_single_dialog_backdrop(ctx, dialog::recovery_dialog_id(), backdrop_active);
 
         if !self.recovery_dialog_open || self.recovery_items.is_empty() {

@@ -189,6 +189,18 @@ fn sort_items_slice(items: &mut [Arc<ArticleItem>], sort: SortMode) {
 }
 
 impl ArticlesState {
+    pub fn is_scan_complete_for(&self, root: &Path) -> bool {
+        self.root.as_deref().is_some_and(|r| paths_eq(r, root)) && self.scan_rx.is_none()
+    }
+
+    pub fn cached_paths(&self, root: &Path) -> Vec<PathBuf> {
+        if self.root.as_deref().is_some_and(|r| paths_eq(r, root)) {
+            self.items.iter().map(|it| it.path.clone()).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn has_article_under(&self, prefix: &Path) -> bool {
         self.cache
             .keys()

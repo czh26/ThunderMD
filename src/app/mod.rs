@@ -79,6 +79,7 @@ pub struct MdApp {
     export_dialog_open: bool,
     shortcuts_ui: crate::shortcuts_ui::ShortcutsUiState,
     manual: ManualState,
+    palette: crate::palette::PaletteState,
     last_doc_uid: Option<u64>,
     sidebar_width: f32,
     open_menu_once: bool,
@@ -242,6 +243,7 @@ impl MdApp {
             export_dialog_open: false,
             shortcuts_ui: crate::shortcuts_ui::ShortcutsUiState::default(),
             manual: ManualState::default(),
+            palette: crate::palette::PaletteState::default(),
             last_doc_uid: None,
             sidebar_width: SIDEBAR_DEFAULT_W,
             open_menu_once: false,
@@ -539,12 +541,10 @@ impl eframe::App for MdApp {
         }
 
         let stats_opts = self.stats_opts();
-        if !self.doc().is_special() {
+        let preview_find_sync_range = if !self.doc().is_special() {
             let sel_chars = editor::current_selection_chars(ctx, self.doc().uid, &self.doc().text);
             let doc = self.doc_mut();
-            if doc.find.open {
-                doc.find.ensure_updated(ctx, &doc.text, doc.version, false);
-            }
+            let updated_find = doc.find.open && doc.find.ensure_updated(ctx, &doc.text, doc.version, false);
             doc.stats
                 .ensure_full(ctx, &doc.text, doc.version, stats_opts, doc.last_edit_at);
             let sel_bytes = (sel_chars.start < sel_chars.end).then(|| {
@@ -552,6 +552,14 @@ impl eframe::App for MdApp {
             });
             doc.stats
                 .update_selection(&doc.text, doc.version, sel_bytes, stats_opts);
+            updated_find.then(|| doc.find.current_range()).flatten()
+        } else {
+            None
+        };
+        if self.settings.mode == ViewMode::Preview
+            && let Some(r) = preview_find_sync_range
+        {
+            self.sync_preview_to_find_match(ctx, r);
         }
 
         if !self.doc().is_special()
@@ -586,6 +594,10 @@ impl eframe::App for MdApp {
             self.show_warn_notice("文件监听不可用，文件树不会自动刷新");
         }
         let changed_paths = self.sidebar.poll_watchers(ctx);
+        self.sidebar.articles.poll(ctx);
+        if self.palette.open {
+            self.sync_palette_workspace(ctx);
+        }
         if self.shot.is_none() && self.bench.is_none() {
             self.check_open_docs_matching_paths(&changed_paths);
             self.poll_active_doc_timer(ctx);
@@ -687,6 +699,7 @@ impl eframe::App for MdApp {
         self.settings_window(ctx);
         self.shortcuts_ui.window_ui(ctx, &mut self.keymap, &mut self.error);
         self.stats_popup_window(ctx);
+        self.palette_ui(ctx);
 
         let manual_body_y = self.doc().is_manual.then(|| {
             let win_r = ctx.content_rect();

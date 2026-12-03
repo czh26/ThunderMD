@@ -27,13 +27,15 @@ pub struct Actions {
     pub open_file: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct PreviewOptions<'a> {
     pub base_dir: Option<&'a Path>,
     pub code_line_numbers: bool,
     pub max_content_width: f32,
     pub allow_local_open: bool,
     pub pending_images: Option<&'a [PathBuf]>,
+    /// 预览模式查找当前命中时高亮的顶层块索引
+    pub highlight_block: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -481,8 +483,43 @@ impl PreviewState {
                                     let start = ui.cursor().top();
                                     rcx.block_idx = i;
                                     rcx.scroll_sub_idx = 0;
+                                    let bg_slot =
+                                        (opts.highlight_block == Some(i)).then(|| ui.painter().add(egui::Shape::Noop));
                                     render_block(ui, block, &mut rcx, i == 0);
                                     let end = ui.cursor().top();
+                                    if let Some(slot) = bg_slot {
+                                        let gap = if i == 0 { 0.0 } else { block_gap(block, th, 0) };
+                                        let body_top = (start + gap - 4.0).max(start);
+                                        let body_bot = (end + 4.0).max(body_top + 12.0);
+                                        let hl_rect = Rect::from_min_max(
+                                            pos2(ui.max_rect().left() - 8.0, body_top),
+                                            pos2(ui.max_rect().right() + 8.0, body_bot),
+                                        );
+                                        let spec = theme::current(ui.ctx());
+                                        let fill_alpha = if spec.is_dark { 0.42 } else { 0.30 };
+                                        ui.painter().set(
+                                            slot,
+                                            egui::Shape::rect_filled(
+                                                hl_rect,
+                                                6.0,
+                                                spec.editor.find_cur_bg.gamma_multiply(fill_alpha),
+                                            ),
+                                        );
+                                        ui.painter().rect_stroke(
+                                            hl_rect,
+                                            6.0,
+                                            Stroke::new(1.5, spec.accent.gamma_multiply(0.8)),
+                                            StrokeKind::Inside,
+                                        );
+                                        ui.painter().rect_filled(
+                                            Rect::from_min_size(
+                                                pos2(hl_rect.left(), hl_rect.top() + 3.0),
+                                                vec2(3.0, (hl_rect.height() - 6.0).max(4.0)),
+                                            ),
+                                            1.5,
+                                            spec.accent,
+                                        );
+                                    }
                                     let measured = end - start;
                                     heights[i] = Some(measured);
                                     height_by_hash.insert(block_hashes[i], measured);
@@ -571,17 +608,21 @@ fn render_blocks(ui: &mut egui::Ui, blocks: &[Block], rcx: &mut Rcx) {
     }
 }
 
+fn block_gap(block: &Block, th: &Theme, list_depth: usize) -> f32 {
+    let size = th.size;
+    match block {
+        Block::Heading { level, .. } if *level <= 2 => size * (th.para_spacing + 0.55),
+        Block::Heading { .. } => size * (th.para_spacing + 0.25),
+        _ if list_depth > 0 => size * 0.35,
+        _ => size * th.para_spacing,
+    }
+}
+
 fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
     let th = rcx.th;
     let size = th.size;
     if !first {
-        let gap = match block {
-            Block::Heading { level, .. } if *level <= 2 => size * (th.para_spacing + 0.55),
-            Block::Heading { .. } => size * (th.para_spacing + 0.25),
-            _ if rcx.list_depth > 0 => size * 0.35,
-            _ => size * th.para_spacing,
-        };
-        ui.add_space(gap);
+        ui.add_space(block_gap(block, th, rcx.list_depth));
     }
 
     match block {
@@ -1502,6 +1543,7 @@ mod tests {
             max_content_width: 0.0,
             allow_local_open: true,
             pending_images: None,
+            highlight_block: None,
         };
 
         let run = |preview: &mut PreviewState, doc: &Doc, doc_key: u64| {
@@ -1560,6 +1602,7 @@ mod tests {
             max_content_width: 0.0,
             allow_local_open: true,
             pending_images: None,
+            highlight_block: None,
         };
 
         let run = |preview: &mut PreviewState, doc: &Doc, doc_key: u64, events: Vec<egui::Event>| {
@@ -1671,6 +1714,7 @@ mod tests {
             max_content_width: 0.0,
             allow_local_open: true,
             pending_images: None,
+            highlight_block: None,
         };
         let run = |preview: &mut PreviewState, doc: &Doc, doc_key: u64, theme: &Theme, width: f32| {
             let raw = egui::RawInput {
@@ -1750,6 +1794,7 @@ mod tests {
                 max_content_width: 0.0,
                 allow_local_open: true,
                 pending_images: Some(pending),
+                highlight_block: None,
             };
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(480.0, 300.0))),
