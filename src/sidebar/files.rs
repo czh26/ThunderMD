@@ -643,42 +643,67 @@ pub fn is_markdown_file(path: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdown"))
 }
 
+fn str_eq_ci(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
 pub fn paths_eq(a: &Path, b: &Path) -> bool {
-    winutil::clean_path(a)
-        .to_string_lossy()
-        .eq_ignore_ascii_case(&winutil::clean_path(b).to_string_lossy())
+    let ca = winutil::clean_path(a);
+    let cb = winutil::clean_path(b);
+    let mut pa = ca.components().filter(|c| !matches!(c, std::path::Component::CurDir));
+    let mut pb = cb.components().filter(|c| !matches!(c, std::path::Component::CurDir));
+    loop {
+        match (pa.next(), pb.next()) {
+            (Some(x), Some(y)) => {
+                if !component_eq_ci(x, y) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn component_eq_ci(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
     use std::path::Component;
     match (a, b) {
-        (Component::Prefix(pa), Component::Prefix(pb)) => pa
-            .as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&pb.as_os_str().to_string_lossy()),
+        (Component::Prefix(pa), Component::Prefix(pb)) => {
+            str_eq_ci(&pa.as_os_str().to_string_lossy(), &pb.as_os_str().to_string_lossy())
+        }
         (Component::RootDir, Component::RootDir)
         | (Component::CurDir, Component::CurDir)
         | (Component::ParentDir, Component::ParentDir) => true,
-        (Component::Normal(na), Component::Normal(nb)) => {
-            na.to_string_lossy().eq_ignore_ascii_case(&nb.to_string_lossy())
-        }
+        (Component::Normal(na), Component::Normal(nb)) => str_eq_ci(&na.to_string_lossy(), &nb.to_string_lossy()),
         _ => false,
     }
 }
 
-pub fn path_starts_with_ci(path: &Path, base: &Path) -> bool {
+/// 若 `path` 以 `base` 为祖先前缀（Windows 大小写与斜杠不敏感），返回去掉 `base` 后的相对路径。
+pub fn strip_path_prefix_ci(path: &Path, base: &Path) -> Option<PathBuf> {
     let clean_p = winutil::clean_path(path);
     let clean_b = winutil::clean_path(base);
-    let mut pc = clean_p.components();
-    for bc in clean_b.components() {
-        let Some(c) = pc.next() else {
-            return false;
-        };
+    let mut pc = clean_p
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir));
+    for bc in clean_b
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+    {
+        let c = pc.next()?;
         if !component_eq_ci(c, bc) {
-            return false;
+            return None;
         }
     }
-    true
+    Some(pc.collect())
+}
+
+pub fn path_starts_with_ci(path: &Path, base: &Path) -> bool {
+    strip_path_prefix_ci(path, base).is_some()
 }
 
 #[cfg(test)]
@@ -848,5 +873,22 @@ mod tests {
         assert!(!files.dirs.contains_key(&clean_a));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strip_path_prefix_ci_and_paths_eq_handle_windows_case_and_curdir() {
+        assert_eq!(
+            strip_path_prefix_ci(Path::new(r"c:\Notes\.\Sub\a.md"), Path::new(r"C:\notes")),
+            Some(PathBuf::from(r"Sub\a.md"))
+        );
+        assert_eq!(
+            strip_path_prefix_ci(Path::new(r"C:\Notes\我的笔记\日记.md"), Path::new(r"c:\notes\我的笔记")),
+            Some(PathBuf::from("日记.md"))
+        );
+        assert_eq!(
+            strip_path_prefix_ci(Path::new(r"C:\Notes2\a.md"), Path::new(r"C:\Notes")),
+            None
+        );
+        assert!(paths_eq(Path::new(r"c:\Notes\.\a.md"), Path::new(r"C:\NOTES\a.md")));
     }
 }

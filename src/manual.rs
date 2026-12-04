@@ -173,6 +173,7 @@ pub fn ensure_demo_images(ctx: &egui::Context) {
 pub enum SettingDep {
     SupSub,
     FrontMatter,
+    Math,
 }
 
 impl SettingDep {
@@ -180,6 +181,7 @@ impl SettingDep {
         match self {
             Self::SupSub => "上标 / 下标（^上标^、~下标~）",
             Self::FrontMatter => "预览中显示 YAML Front Matter",
+            Self::Math => "数学公式渲染（$...$ / $$...$$）",
         }
     }
 }
@@ -517,6 +519,7 @@ impl ManualData {
                     cur.setting = match v.trim() {
                         "sup_sub" => Some(SettingDep::SupSub),
                         "front_matter" => Some(SettingDep::FrontMatter),
+                        "math" => Some(SettingDep::Math),
                         other => return Err(format!("条目「{}」存在未知 setting: {other}", cur.title)),
                     };
                     continue;
@@ -1205,6 +1208,7 @@ impl ManualState {
                     let enabled = match dep {
                         SettingDep::SupSub => cfg.sup_sub,
                         SettingDep::FrontMatter => cfg.front_matter,
+                        SettingDep::Math => cfg.math,
                     };
                     let (bg, col, msg) = if enabled {
                         let c = spec.semantic.success;
@@ -1442,8 +1446,8 @@ mod tests {
     #[test]
     fn manual_md_parses_completely_with_unique_ids_and_nonempty_fields() {
         let data = ManualData::parse(RAW_MANUAL).expect("manual.md 应能完整解析");
-        assert_eq!(data.categories.len(), 16);
-        assert_eq!(data.entries.len(), 80);
+        assert_eq!(data.categories.len(), 17);
+        assert_eq!(data.entries.len(), 84);
         let mut ids = HashSet::new();
         for e in &data.entries {
             assert!(!e.title.trim().is_empty());

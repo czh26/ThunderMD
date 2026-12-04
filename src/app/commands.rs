@@ -376,7 +376,6 @@ impl MdApp {
                     (true, None)
                 }
             }
-            Command::GotoLine if self.settings.mode == ViewMode::Preview => (false, Some("预览模式不可跳转编辑区行")),
             Command::Save if self.doc().path.is_none() && !self.doc().dirty && self.doc().text.is_empty() => {
                 (false, Some("空白未修改"))
             }
@@ -681,6 +680,7 @@ impl MdApp {
                 self.restore_editor_focus(ctx);
             }
         }
+        ctx.request_repaint();
     }
 
     // ---------- 输入处理 ----------
@@ -790,34 +790,44 @@ impl MdApp {
             }
             return;
         }
-        if self.recovery_dialog_open || self.table_dialog_open {
-            return;
-        }
-        if self.palette.open && !blocking_overlay {
-            let cmds = ctx.input_mut(|i| self.keymap.match_and_consume(&mut i.events));
-            for cmd in cmds {
-                if matches!(cmd, Command::CommandPalette | Command::QuickOpen) {
+        if !blocking_overlay {
+            if self.palette.open {
+                let cmds = ctx.input_mut(|i| {
+                    self.keymap.match_and_consume_filtered(&mut i.events, |cmd| {
+                        matches!(cmd, Command::CommandPalette | Command::QuickOpen)
+                    })
+                });
+                for cmd in cmds {
+                    self.run_command(ctx, cmd);
+                }
+            } else {
+                let ed_id = editor::editor_id(self.doc().uid);
+                let other_text_edit_focused = ctx.memory(|m| m.focused()).is_some_and(|fid| {
+                    (self.doc().is_special() || fid != ed_id) && egui::TextEdit::load_state(ctx, fid).is_some()
+                });
+                let non_editor_focused = self.settings_open || self.shortcuts_ui.open || other_text_edit_focused;
+                let cmds = ctx.input_mut(|i| {
+                    self.keymap.match_and_consume_filtered(&mut i.events, |cmd| {
+                        !non_editor_focused || !cmd.is_editor_mutation_shortcut()
+                    })
+                });
+                for cmd in cmds {
                     self.run_command(ctx, cmd);
                 }
             }
-        } else {
-            let cmds = ctx.input_mut(|i| self.keymap.match_and_consume(&mut i.events));
-            for cmd in cmds {
-                self.run_command(ctx, cmd);
-            }
-        }
 
-        // 拖放文件或文件夹（支持一次拖入多个：图片/音视频插入光标处、文档打开、.html 导入、文件夹设为工作目录）
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .filter(|p| !p.as_os_str().is_empty())
-                .collect()
-        });
-        if !dropped.is_empty() {
-            self.handle_dropped_files(ctx, dropped);
+            // 拖放文件或文件夹（支持一次拖入多个：图片/音视频插入光标处、文档打开、.html 导入、文件夹设为工作目录）
+            let dropped: Vec<PathBuf> = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .collect()
+            });
+            if !dropped.is_empty() {
+                self.handle_dropped_files(ctx, dropped);
+            }
         }
 
         // 关闭窗口时若有未保存文档，拦截并弹窗确认
@@ -946,5 +956,37 @@ mod tests {
         let code_start = md.find("needle").unwrap();
         let code_range = code_start..(code_start + "needle".len());
         assert_eq!(block_index_for_byte_range(&parsed.block_ranges, &code_range), Some(2));
+    }
+
+    #[test]
+    fn keymap_filter_blocks_editor_mutations_when_non_editor_focused() {
+        use crate::commands::Command;
+        let km = crate::keymap::Keymap::default();
+        let mut events = vec![
+            egui::Event::Key {
+                key: egui::Key::B,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+            },
+            egui::Event::Key {
+                key: egui::Key::S,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            },
+        ];
+
+        assert!(Command::Bold.is_editor_mutation_shortcut());
+        assert!(!Command::Save.is_editor_mutation_shortcut());
+        assert!(!Command::GotoLine.is_editor_mutation_shortcut());
+        assert!(!Command::CommandPalette.is_editor_mutation_shortcut());
+
+        let matched = km.match_and_consume_filtered(&mut events, |cmd| !cmd.is_editor_mutation_shortcut());
+        assert_eq!(matched, vec![Command::Save]);
+        // Bold 事件应被保留而未被消费/执行
+        assert_eq!(events.len(), 1);
     }
 }

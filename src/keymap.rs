@@ -299,7 +299,13 @@ impl Keymap {
     }
 
     /// 精确匹配并从事件队列中移除命中的按键事件，防止 TextEdit 重复接收。
+    #[cfg(test)]
     pub fn match_and_consume(&self, events: &mut Vec<Event>) -> Vec<Command> {
+        self.match_and_consume_filtered(events, |_| true)
+    }
+
+    /// 精确匹配满足 `allow` 谓词的命令并从事件队列中移除命中的按键事件。
+    pub fn match_and_consume_filtered(&self, events: &mut Vec<Event>, allow: impl Fn(Command) -> bool) -> Vec<Command> {
         let mut matched = Vec::new();
         let mut strip_text_chars: Vec<char> = Vec::new();
         let mut i = 0;
@@ -312,7 +318,9 @@ impl Keymap {
                     pressed: true,
                     modifiers,
                     ..
-                } => self.match_event(*key, *physical_key, *modifiers),
+                } => self
+                    .match_event(*key, *physical_key, *modifiers)
+                    .filter(|&(cmd, _)| allow(cmd)),
                 _ => None,
             };
             if let Some((cmd, key_used)) = hit {

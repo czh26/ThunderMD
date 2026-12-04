@@ -360,52 +360,7 @@ impl MdApp {
             let popup_id = enc_id.with("menu");
             let is_popup_open = Popup::is_id_open(&ctx, popup_id);
             let enc_resp = paint_chip(ui, enc_rect, enc_galley, "status_encoding_btn", is_popup_open);
-            Popup::from_response(&enc_resp)
-                .id(popup_id)
-                .kind(PopupKind::Menu)
-                .layout(egui::Layout::top_down_justified(Align::Min))
-                .style(egui::containers::menu::menu_style)
-                .align(RectAlign::TOP_END)
-                .gap(4.0)
-                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    ui.set_min_width(180.0);
-                    ui.label(egui::RichText::new(format!("当前编码：{enc_label}")).weak());
-                    ui.separator();
-
-                    let reopen_resp = ui.add_enabled_ui(has_disk_path, |ui| {
-                        ui.menu_button("以其他编码重新打开", |ui| {
-                            for &(label, enc, bom) in ENCODING_CHOICES {
-                                let selected = enc_label == label;
-                                if ui.selectable_label(selected, label).clicked() {
-                                    action = Some(StatusBarAction::ReopenWithEncoding {
-                                        encoding: enc,
-                                        has_bom: bom,
-                                    });
-                                    ui.close();
-                                }
-                            }
-                        })
-                    });
-                    if !has_disk_path {
-                        reopen_resp
-                            .response
-                            .on_disabled_hover_text("未保存的新文档没有磁盘路径，无法重新打开");
-                    }
-
-                    ui.menu_button("以其他编码保存", |ui| {
-                        for &(label, enc, bom) in ENCODING_CHOICES {
-                            let selected = enc_label == label;
-                            if ui.selectable_label(selected, label).clicked() {
-                                action = Some(StatusBarAction::SetEncoding {
-                                    encoding: enc,
-                                    has_bom: bom,
-                                });
-                                ui.close();
-                            }
-                        }
-                    });
-                });
+            show_encoding_popup(&enc_resp, popup_id, enc_label, has_disk_path, &mut action);
             enc_resp.on_hover_text(format!("当前编码：{enc_label}\n点击选择重新打开或保存编码"));
             if eol_chip.is_some() {
                 draw_sep(ui.painter(), enc_rect.right() + chip_gap * 0.5);
@@ -493,5 +448,128 @@ impl MdApp {
                 }
             }
         }
+    }
+}
+
+fn show_encoding_popup(
+    enc_resp: &egui::Response,
+    popup_id: egui::Id,
+    enc_label: &str,
+    has_disk_path: bool,
+    action: &mut Option<StatusBarAction>,
+) {
+    Popup::from_toggle_button_response(enc_resp)
+        .id(popup_id)
+        .kind(PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(Align::Min))
+        .style(egui::containers::menu::menu_style)
+        .align(RectAlign::TOP_END)
+        .gap(4.0)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(180.0);
+            ui.label(egui::RichText::new(format!("当前编码：{enc_label}")).weak());
+            ui.separator();
+
+            let reopen_resp = ui.add_enabled_ui(has_disk_path, |ui| {
+                ui.menu_button("以其他编码重新打开", |ui| {
+                    for &(label, enc, bom) in ENCODING_CHOICES {
+                        let selected = enc_label == label;
+                        if ui.selectable_label(selected, label).clicked() {
+                            *action = Some(StatusBarAction::ReopenWithEncoding {
+                                encoding: enc,
+                                has_bom: bom,
+                            });
+                            ui.close();
+                        }
+                    }
+                })
+            });
+            if !has_disk_path {
+                reopen_resp
+                    .response
+                    .on_disabled_hover_text("未保存的新文档没有磁盘路径，无法重新打开");
+            }
+
+            ui.menu_button("以其他编码保存", |ui| {
+                for &(label, enc, bom) in ENCODING_CHOICES {
+                    let selected = enc_label == label;
+                    if ui.selectable_label(selected, label).clicked() {
+                        *action = Some(StatusBarAction::SetEncoding {
+                            encoding: enc,
+                            has_bom: bom,
+                        });
+                        ui.close();
+                    }
+                }
+            });
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoding_popup_stays_closed_until_chip_is_clicked() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, crate::theme::ThemeId::ZenHorizon);
+
+        let chip_rect = Rect::from_min_size(pos2(420.0, 560.0), vec2(60.0, 22.0));
+        let mut captured_popup_id = None;
+
+        let run_frame = |events: Vec<egui::Event>, captured_id: &mut Option<egui::Id>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 600.0))),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let enc_id = ui.make_persistent_id("status_encoding_btn");
+                    let popup_id = enc_id.with("menu");
+                    *captured_id = Some(popup_id);
+                    let resp = ui.interact(chip_rect, enc_id, Sense::click());
+                    let mut action = None;
+                    show_encoding_popup(&resp, popup_id, "UTF-8", true, &mut action);
+                },
+            );
+            out.textures_delta.clear();
+        };
+
+        // 1. 初始未点击时菜单应保持关闭，且不得污染 Popup::is_any_open
+        run_frame(Vec::new(), &mut captured_popup_id);
+        let popup_id = captured_popup_id.unwrap();
+        assert!(!Popup::is_id_open(&ctx, popup_id));
+        assert!(!Popup::is_any_open(&ctx));
+
+        // 2. 点击编码标签后菜单打开
+        let click = |p: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        run_frame(click(chip_rect.center()), &mut captured_popup_id);
+        assert!(Popup::is_id_open(&ctx, popup_id));
+        assert!(Popup::is_any_open(&ctx));
+
+        // 3. 点击菜单外区域应关闭
+        run_frame(click(pos2(10.0, 10.0)), &mut captured_popup_id);
+        assert!(!Popup::is_id_open(&ctx, popup_id));
+        assert!(!Popup::is_any_open(&ctx));
     }
 }

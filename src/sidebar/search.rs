@@ -220,9 +220,10 @@ pub fn search_text(
 }
 
 fn format_rel_path(path: &Path, root: &Path) -> String {
-    path.strip_prefix(root)
+    super::files::strip_path_prefix_ci(path, root)
+        .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| path.display().to_string())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 fn collect_searchable_files(dir: &Path, out: &mut Vec<PathBuf>, cancel: &AtomicBool) {
@@ -515,7 +516,7 @@ impl SearchState {
         &mut self,
         ui: &mut egui::Ui,
         ctx: &egui::Context,
-        dirty_docs: &[DirtyDocSnapshot],
+        dirty_docs: impl FnOnce() -> Vec<DirtyDocSnapshot>,
     ) -> Option<SearchAction> {
         self.poll();
         self.update_ime_state(ctx);
@@ -621,13 +622,15 @@ impl SearchState {
         }
 
         if trigger_now {
-            self.start_search(ctx, dirty_docs);
+            let dirty = dirty_docs();
+            self.start_search(ctx, &dirty);
         } else if self.pending_search
             && let Some(t) = self.last_input_at
         {
             let elapsed = t.elapsed();
             if elapsed >= SEARCH_DEBOUNCE {
-                self.start_search(ctx, dirty_docs);
+                let dirty = dirty_docs();
+                self.start_search(ctx, &dirty);
             } else {
                 ctx.request_repaint_after(SEARCH_DEBOUNCE - elapsed);
             }

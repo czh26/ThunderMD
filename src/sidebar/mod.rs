@@ -59,7 +59,8 @@ pub(crate) fn path_affects_articles(
     path: &Path,
     has_cached_under: impl Fn(&Path) -> bool,
 ) -> bool {
-    let rel = watch_root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
+    let rel_buf = watch_root.and_then(|r| files::strip_path_prefix_ci(path, r));
+    let rel = rel_buf.as_deref().unwrap_or(path);
     for comp in rel.components() {
         if let Component::Normal(seg) = comp {
             let s = seg.to_string_lossy();
@@ -101,7 +102,15 @@ impl SidebarState {
             c
         };
 
-        if self.watch_root == clean {
+        let opt_paths_eq = |a: &Option<PathBuf>, b: &Option<PathBuf>| -> bool {
+            match (a, b) {
+                (Some(pa), Some(pb)) => files::paths_eq(pa, pb),
+                (None, None) => true,
+                _ => false,
+            }
+        };
+
+        if opt_paths_eq(&self.watch_root, &clean) {
             self.pending_root_switch = None;
             return;
         }
@@ -114,7 +123,7 @@ impl SidebarState {
 
         let now = Instant::now();
         match &self.pending_root_switch {
-            Some((target, since)) if *target == clean => {
+            Some((target, since)) if opt_paths_eq(target, &clean) => {
                 let elapsed = now.saturating_duration_since(*since);
                 if elapsed >= ROOT_SWITCH_DELAY {
                     self.pending_root_switch = None;
@@ -234,7 +243,7 @@ impl SidebarState {
         doc_uid: u64,
         headings: &[Heading],
         top_byte: usize,
-        dirty_docs: &[DirtyDocSnapshot],
+        dirty_docs: impl FnOnce() -> Vec<DirtyDocSnapshot>,
     ) -> (Option<SidebarAction>, f32) {
         let mut action: Option<SidebarAction> = None;
         let spec = theme::current(ctx);

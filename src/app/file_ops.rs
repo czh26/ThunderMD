@@ -153,22 +153,48 @@ impl MdApp {
         }
     }
 
-    pub(super) fn queue_decode_fallback(&mut self, p: PathBuf) {
-        if !self
-            .pending_decode_fallback
+    pub(super) fn is_pending_decode_fallback(&self, p: &Path) -> bool {
+        self.pending_decode_fallback
             .iter()
-            .any(|q| crate::sidebar::files::paths_eq(q, &p))
+            .any(|q| crate::sidebar::files::paths_eq(q, p))
+    }
+
+    pub(super) fn is_pending_large_file_confirm(&self, p: &Path) -> bool {
+        self.pending_large_file_confirm
+            .iter()
+            .any(|(q, _)| crate::sidebar::files::paths_eq(q, p))
+    }
+
+    pub(super) fn apply_pending_search_jump_for(&mut self, ctx: &egui::Context, clean: &Path) {
+        if let Some((jump_path, jump_range)) = self.pending_search_jump.take() {
+            if crate::sidebar::files::paths_eq(&jump_path, clean) {
+                let idx = self.active;
+                self.apply_search_jump(ctx, idx, jump_range);
+            } else {
+                self.pending_search_jump = Some((jump_path, jump_range));
+            }
+        }
+    }
+
+    pub(super) fn clear_pending_search_jump_for(&mut self, path: &Path) {
+        let clean = winutil::clean_path(path);
+        if self
+            .pending_search_jump
+            .as_ref()
+            .is_some_and(|(p, _)| crate::sidebar::files::paths_eq(p, &clean))
         {
+            self.pending_search_jump = None;
+        }
+    }
+
+    pub(super) fn queue_decode_fallback(&mut self, p: PathBuf) {
+        if !self.is_pending_decode_fallback(&p) {
             self.pending_decode_fallback.push_back(p);
         }
     }
 
     fn queue_large_file_confirm(&mut self, p: PathBuf, len: u64) {
-        if !self
-            .pending_large_file_confirm
-            .iter()
-            .any(|(q, _)| crate::sidebar::files::paths_eq(q, &p))
-        {
+        if !self.is_pending_large_file_confirm(&p) {
             self.pending_large_file_confirm.push_back((p, len));
         }
     }
@@ -264,18 +290,22 @@ impl MdApp {
                 let doc = Document::from_decoded_with_state(clean.clone(), decoded, disk_state);
                 self.settings.record_recent_file(&clean);
                 self.push_or_activate_doc(doc);
+                let ctx = self.ctx.clone();
+                self.apply_pending_search_jump_for(&ctx, &clean);
             }
-            Err(ReadDocError::Io(msg)) => self.error = Some(msg),
+            Err(ReadDocError::Io(msg)) => {
+                self.clear_pending_search_jump_for(&clean);
+                self.error = Some(msg);
+            }
             Err(ReadDocError::UnrecognizedEncoding(_)) => {}
         }
     }
 
     pub(super) fn find_open_tab(&self, clean: &Path) -> Option<usize> {
-        let target = clean.to_string_lossy().to_ascii_lowercase();
         self.docs.iter().position(|d| {
             d.path
                 .as_ref()
-                .is_some_and(|p| p.to_string_lossy().to_ascii_lowercase() == target)
+                .is_some_and(|p| crate::sidebar::files::paths_eq(p, clean))
         })
     }
 
@@ -402,6 +432,17 @@ impl MdApp {
                 crate::import::rewrite_relative_image_paths(&self.docs[idx].text, old_base, new_base)
             });
         let new_base = path.parent().filter(|p| !p.as_os_str().is_empty());
+        if new_base.is_some() && !self.pending_image_saves.is_empty() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let ctx = self.ctx.clone();
+            while !self.pending_image_saves.is_empty() && std::time::Instant::now() < deadline {
+                self.process_polled_jobs(&ctx);
+                if self.pending_image_saves.is_empty() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         let migration = new_base.map(|dir| {
             let after_rebase = rebased.as_deref().unwrap_or(&self.docs[idx].text);
             crate::assets::migrate_temp_assets_default(after_rebase, dir)
@@ -585,7 +626,7 @@ impl MdApp {
                     if d.dirty {
                         d.bump_version();
                     }
-                } else if let Ok(rel) = p.strip_prefix(&old_clean) {
+                } else if let Some(rel) = crate::sidebar::files::strip_path_prefix_ci(p, &old_clean) {
                     d.path = Some(new_clean.join(rel));
                     if matches!(d.external_status, ExternalFileStatus::Deleted) {
                         d.external_status = ExternalFileStatus::Synced;

@@ -27,7 +27,7 @@ pub(super) enum ConfirmAction {
 
 impl MdApp {
     pub(super) fn notice_banner_ui(&mut self, ctx: &egui::Context) {
-        if self.jobs.has_banner() {
+        if self.jobs.is_busy() {
             return;
         }
         let Some((kind, msg, deadline)) = self.notice.clone() else {
@@ -306,6 +306,8 @@ impl MdApp {
             self.pending_decode_fallback.pop_front();
             if c == 0 {
                 self.open_file_lossy_utf8(path);
+            } else {
+                self.clear_pending_search_jump_for(&path);
             }
         }
     }
@@ -354,6 +356,8 @@ impl MdApp {
             self.pending_large_file_confirm.pop_front();
             if c == 0 {
                 self.spawn_open_file_async(path, false, false);
+            } else {
+                self.clear_pending_search_jump_for(&path);
             }
         }
     }
@@ -974,6 +978,7 @@ impl MdApp {
             let rows = self.table_rows.clamp(2, 20);
             let cols = self.table_cols.clamp(1, 12);
             self.run_editor_format(ctx, |c, d| crate::editor::insert_table(c, d, rows, cols));
+            ctx.request_repaint();
         }
         if !self.table_dialog_open {
             dialog::reset_dialog_drag_offset(ctx, dialog::table_dialog_id());
@@ -1049,19 +1054,51 @@ impl MdApp {
             return;
         }
 
+        let was_composing = self.goto_line_ime_composing;
+        let mut next_composing = was_composing;
+        let mut saw_nonempty_preedit = false;
         ctx.input(|i| {
             for ev in &i.events {
                 match ev {
                     egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
-                        self.goto_line_ime_composing = !text.is_empty();
+                        let composing = !text.is_empty();
+                        next_composing = composing;
+                        saw_nonempty_preedit |= composing;
                     }
                     egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
-                        self.goto_line_ime_composing = false;
+                        next_composing = false;
                     }
                     _ => {}
                 }
             }
         });
+        let ime_blocking = was_composing || saw_nonempty_preedit;
+        self.goto_line_ime_composing = next_composing;
+
+        let other_modal = self.settings_open
+            || self.shortcuts_ui.open
+            || self.confirm.is_some()
+            || self.error.is_some()
+            || self.export_dialog_open
+            || self.recovery_dialog_open
+            || !self.pending_decode_fallback.is_empty()
+            || !self.pending_large_file_confirm.is_empty()
+            || self.pending_utf8_save.is_some()
+            || self.pending_overwrite_save.is_some();
+
+        if !other_modal
+            && !ime_blocking
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.goto_line_open = false;
+            self.goto_line_error = None;
+            self.goto_line_ime_composing = false;
+            let ed_id = crate::editor::editor_id(self.doc().uid);
+            ctx.memory_mut(|m| m.request_focus(ed_id));
+            ctx.request_repaint();
+            return;
+        }
 
         let spec = theme::current(ctx);
         let total_lines = self.doc().hl.line_count();
@@ -1139,23 +1176,12 @@ impl MdApp {
                 }
             });
 
-        let other_modal = self.settings_open
-            || self.shortcuts_ui.open
-            || self.confirm.is_some()
-            || self.error.is_some()
-            || self.export_dialog_open
-            || self.recovery_dialog_open
-            || !self.pending_decode_fallback.is_empty()
-            || !self.pending_large_file_confirm.is_empty()
-            || self.pending_utf8_save.is_some()
-            || self.pending_overwrite_save.is_some();
-
-        if !other_modal && !self.goto_line_ime_composing && !egui::Popup::is_any_open(ctx) {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                close_requested = true;
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-                confirm_requested = true;
-            }
+        if !other_modal
+            && !ime_blocking
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            confirm_requested = true;
         }
 
         if close_requested {
@@ -1164,10 +1190,12 @@ impl MdApp {
             self.goto_line_ime_composing = false;
             let ed_id = crate::editor::editor_id(self.doc().uid);
             ctx.memory_mut(|m| m.request_focus(ed_id));
+            ctx.request_repaint();
         } else if confirm_requested {
             if let Some((line, col)) = crate::editor::parse_goto_line_input(&self.goto_line_input) {
                 let byte_off = crate::editor::resolve_goto_byte_offset(&self.doc().text, line, col);
                 let doc = self.doc_mut();
+                doc.scroll_sync.reset();
                 doc.pending_selection = Some(byte_off..byte_off);
                 doc.scroll_to_selection = true;
                 let uid = doc.uid;
@@ -1175,9 +1203,11 @@ impl MdApp {
                 self.goto_line_error = None;
                 self.goto_line_ime_composing = false;
                 ctx.memory_mut(|m| m.request_focus(crate::editor::editor_id(uid)));
+                ctx.request_repaint();
             } else {
                 self.goto_line_error = Some("请输入有效行号，如 42 或 42:10".into());
                 ctx.memory_mut(|m| m.request_focus(goto_input_id));
+                ctx.request_repaint();
             }
         }
     }

@@ -14,6 +14,7 @@ const EDGE_TIMEOUT: Duration = Duration::from_secs(60);
 const PRINT_SCRIPT: &str =
     "<script>window.addEventListener('load', function(){ setTimeout(function(){ window.print(); }, 250); });</script>";
 const TEMP_HTML_PREFIX: &str = "thundermd_print_";
+const TEMP_PROFILE_PREFIX: &str = "thundermd_edge_profile_";
 const TEMP_HTML_STALE_SECS: u64 = 3600;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -41,10 +42,65 @@ impl Drop for TempFileGuard {
     }
 }
 
-/// 清理 `%TEMP%` 目录下已失效的旧 `thundermd_print_*.html` 残留文件。
+/// RAII 临时目录清理守卫：离开作用域时自动删除无头 Edge 使用的独立 `--user-data-dir` 配置目录。
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        for _ in 0..10 {
+            if std::fs::remove_dir_all(&self.0).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+}
+
+fn create_temp_edge_profile_dir() -> Result<TempDirGuard, String> {
+    let dir = std::env::temp_dir();
+    let pid = std::process::id();
+    for _ in 0..32 {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{TEMP_PROFILE_PREFIX}{pid}_{seq}"));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(TempDirGuard(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("创建 Edge 临时配置目录失败：{}\n{e}", path.display())),
+        }
+    }
+    Err("创建 Edge 临时配置目录失败：重试次数过多".to_string())
+}
+
+fn entry_is_stale_for_pid(
+    rest: &str,
+    entry: &std::fs::DirEntry,
+    now: SystemTime,
+    is_alive: &impl Fn(u32) -> bool,
+) -> bool {
+    let pid_dead = rest
+        .split('_')
+        .next()
+        .and_then(|p| p.parse::<u32>().ok())
+        .is_some_and(|pid| !is_alive(pid));
+    let too_old = entry
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|mtime| now.duration_since(mtime).ok())
+        .is_some_and(|age| age.as_secs() >= TEMP_HTML_STALE_SECS);
+    pid_dead || too_old
+}
+
+/// 清理 `%TEMP%` 目录下已失效的旧 `thundermd_print_*.html` 与 `thundermd_edge_profile_*` 残留。
 ///
-/// 仅删除满足以下任一条件的文件，避免误删仍在打开的打印预览页：
-/// 1. 文件名中包含已退出的进程 PID；
+/// 仅删除满足以下任一条件的条目，避免误删仍在打开的打印预览页或运行中的导出配置：
+/// 1. 名称中包含已退出的进程 PID；
 /// 2. 最后修改时间距今已超过 1 小时。
 pub fn cleanup_stale_temp_htmls() {
     cleanup_stale_temp_htmls_in(&std::env::temp_dir(), crate::file_io::is_process_running);
@@ -60,25 +116,17 @@ fn cleanup_stale_temp_htmls_in(dir: &Path, is_alive: impl Fn(u32) -> bool) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Some(rest) = name.strip_prefix(TEMP_HTML_PREFIX) else {
-            continue;
-        };
-        if !rest.ends_with(".html") {
-            continue;
-        }
-        let pid_dead = rest
-            .split('_')
-            .next()
-            .and_then(|p| p.parse::<u32>().ok())
-            .is_some_and(|pid| !is_alive(pid));
-        let too_old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|mtime| now.duration_since(mtime).ok())
-            .is_some_and(|age| age.as_secs() >= TEMP_HTML_STALE_SECS);
-        if pid_dead || too_old {
-            let _ = std::fs::remove_file(path);
+        if let Some(rest) = name.strip_prefix(TEMP_HTML_PREFIX)
+            && rest.ends_with(".html")
+        {
+            if entry_is_stale_for_pid(rest, &entry, now, &is_alive) {
+                let _ = std::fs::remove_file(path);
+            }
+        } else if let Some(rest) = name.strip_prefix(TEMP_PROFILE_PREFIX)
+            && entry.file_type().is_ok_and(|t| t.is_dir())
+            && entry_is_stale_for_pid(rest, &entry, now, &is_alive)
+        {
+            let _ = std::fs::remove_dir_all(path);
         }
     }
 }
@@ -287,10 +335,17 @@ pub fn export_html_to_pdf(edge_exe: &Path, html_path: &Path, pdf_path: &Path) ->
 
     let file_url = path_to_file_url(html_path);
     let pdf_arg = format!("--print-to-pdf={}", clean_pdf.display());
+    // 使用独立的临时 --user-data-dir，避免桌面已有 Edge 运行时无头命令被转交后直接退出
+    let _profile_guard = create_temp_edge_profile_dir()?;
+    let profile_arg = format!("--user-data-dir={}", _profile_guard.path().display());
 
     let mut child = Command::new(edge_exe)
         .arg("--headless=new")
         .arg("--disable-gpu")
+        .arg("--no-first-run")
+        .arg("--no-default-browser-check")
+        .arg("--disable-extensions")
+        .arg(&profile_arg)
         .arg("--no-pdf-header-footer")
         .arg("--virtual-time-budget=5000")
         .arg(&pdf_arg)
@@ -349,6 +404,23 @@ pub fn export_html_to_pdf(edge_exe: &Path, html_path: &Path, pdf_path: &Path) ->
             stderr_text
         };
         return Err(format!("Microsoft Edge 导出 PDF 失败：{detail}"));
+    }
+
+    let lockfile = _profile_guard.path().join("lockfile");
+    let wait_start = Instant::now();
+    let mut saw_activity = lockfile.exists() || clean_pdf.is_file();
+    loop {
+        let pdf_ready = std::fs::metadata(&clean_pdf).is_ok_and(|m| m.is_file() && m.len() > 0);
+        let lock_active = lockfile.exists();
+        saw_activity |= pdf_ready || lock_active;
+        if pdf_ready && !lock_active {
+            break;
+        }
+        let now = Instant::now();
+        if now >= deadline || (!saw_activity && now.duration_since(wait_start) >= Duration::from_secs(3)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
     }
 
     let ok = std::fs::metadata(&clean_pdf).is_ok_and(|m| m.is_file() && m.len() > 0);
@@ -435,5 +507,65 @@ mod tests {
         assert!(unrelated.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn headless_edge_exports_valid_pdf_and_cleans_temp_html() {
+        let Some(edge) = find_edge_executable() else {
+            return;
+        };
+        let md = "# ThunderMD PDF E2E 测试\n\n\
+                  包含中文段落、公式 $E = mc^2$ 与表格：\n\n\
+                  | 列一 | 列二 |\n|---|---|\n| 数值 | 42 |\n";
+        let res = crate::export::export_markdown_with_report(
+            md,
+            &crate::export::ExportOptions {
+                full_document: true,
+                theme: crate::theme::ThemeId::ZenHorizon,
+                embed_images_base64: true,
+                sanitize_raw_html: false,
+                base_dir: None,
+                sup_sub: false,
+                math: true,
+                math_mode: crate::settings::ExportMathMode::RawSource,
+                fallback_title: "ThunderMD PDF Test".into(),
+            },
+        );
+        let temp_html = {
+            let guard = TempFileGuard::new(write_temp_print_html(&res.html).expect("write temp print html"));
+            let out_dir = std::env::temp_dir().join(format!("thundermd_pdf_e2e_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&out_dir);
+            let out_pdf = out_dir.join("out.pdf");
+            export_html_to_pdf(&edge, guard.path(), &out_pdf).expect("Edge headless PDF export should succeed");
+
+            let bytes = std::fs::read(&out_pdf).expect("read exported PDF");
+            assert!(bytes.starts_with(b"%PDF-"), "exported file must have %PDF- header");
+            assert!(
+                bytes.len() > 1024,
+                "exported PDF unexpectedly small: {} bytes",
+                bytes.len()
+            );
+
+            let html_path = guard.path().to_path_buf();
+            drop(guard);
+            assert!(
+                !html_path.exists(),
+                "TempFileGuard must delete temporary print HTML on drop"
+            );
+            let profile_prefix = format!("{TEMP_PROFILE_PREFIX}{}_", std::process::id());
+            let leftover_profile = std::fs::read_dir(std::env::temp_dir())
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&profile_prefix)));
+            assert!(
+                !leftover_profile,
+                "TempDirGuard must clean up temporary Edge profile dir"
+            );
+            let _ = std::fs::remove_dir_all(&out_dir);
+            html_path
+        };
+        assert!(!temp_html.exists());
     }
 }

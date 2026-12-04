@@ -68,6 +68,9 @@ pub struct PreviewState {
     style_key: PreviewStyleKey,
     heights_width: f32,
     block_hashes: Vec<u64>,
+    mermaid_start_per_block: Vec<usize>,
+    mermaid_cards: Vec<(u64, usize)>,
+    collapsible_blocks: Vec<usize>,
     heights: Vec<Option<f32>>,
     cum_heights: Vec<f32>,
     height_by_hash: HashMap<u64, f32>,
@@ -271,12 +274,163 @@ fn hash_block(block: &Block, doc: &Doc, is_first: bool) -> u64 {
     h.finish()
 }
 
+fn hash_str(s: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+fn mermaid_card_id(uid: u64, code_hash: u64, occ: usize) -> egui::Id {
+    egui::Id::unique(("mermaid_card_v2", uid, code_hash, occ))
+}
+
+fn details_card_id(uid: u64, id: usize, default_open: bool) -> egui::Id {
+    egui::Id::unique(("details", uid, id, default_open))
+}
+
+fn collect_mermaid_cards_in_block(block: &Block, counts: &mut HashMap<u64, usize>, out: &mut Vec<(u64, usize)>) {
+    match block {
+        Block::Code { lang, code } if lang.eq_ignore_ascii_case("mermaid") => {
+            let code_hash = hash_str(code);
+            let occ = counts.entry(code_hash).or_insert(0);
+            out.push((code_hash, *occ));
+            *occ += 1;
+        }
+        Block::Quote { blocks, .. } | Block::Details { blocks, .. } | Block::Aligned { blocks, .. } => {
+            for b in blocks {
+                collect_mermaid_cards_in_block(b, counts, out);
+            }
+        }
+        Block::List { items, .. } => {
+            for item in items {
+                for b in &item.blocks {
+                    collect_mermaid_cards_in_block(b, counts, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn count_mermaid_in_blocks(blocks: &[Block]) -> usize {
+    fn one(b: &Block) -> usize {
+        match b {
+            Block::Code { lang, .. } if lang.eq_ignore_ascii_case("mermaid") => 1,
+            Block::Quote { blocks, .. } | Block::Details { blocks, .. } | Block::Aligned { blocks, .. } => {
+                count_mermaid_in_blocks(blocks)
+            }
+            Block::List { items, .. } => items.iter().map(|it| count_mermaid_in_blocks(&it.blocks)).sum(),
+            _ => 0,
+        }
+    }
+    blocks.iter().map(one).sum()
+}
+
+fn has_collapsible(block: &Block) -> bool {
+    match block {
+        Block::Code { lang, .. } => lang.eq_ignore_ascii_case("mermaid"),
+        Block::Details { .. } => true,
+        Block::Quote { blocks, .. } | Block::Aligned { blocks, .. } => blocks.iter().any(has_collapsible),
+        Block::List { items, .. } => items.iter().any(|it| it.blocks.iter().any(has_collapsible)),
+        _ => false,
+    }
+}
+
+fn hash_collapse_states(
+    ctx: &egui::Context,
+    uid: u64,
+    block: &Block,
+    mermaid_slice: &[(u64, usize)],
+    mermaid_cursor: &mut usize,
+    h: &mut DefaultHasher,
+) {
+    match block {
+        Block::Code { lang, .. } if lang.eq_ignore_ascii_case("mermaid") => {
+            if let Some(&(code_hash, occ)) = mermaid_slice.get(*mermaid_cursor) {
+                *mermaid_cursor += 1;
+                let id = mermaid_card_id(uid, code_hash, occ);
+                let open = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, true).is_open();
+                open.hash(h);
+            }
+        }
+        Block::Details {
+            id,
+            default_open,
+            blocks,
+            ..
+        } => {
+            let sid = details_card_id(uid, *id, *default_open);
+            let open =
+                egui::collapsing_header::CollapsingState::load_with_default_open(ctx, sid, *default_open).is_open();
+            open.hash(h);
+            for b in blocks {
+                hash_collapse_states(ctx, uid, b, mermaid_slice, mermaid_cursor, h);
+            }
+        }
+        Block::Quote { blocks, .. } | Block::Aligned { blocks, .. } => {
+            for b in blocks {
+                hash_collapse_states(ctx, uid, b, mermaid_slice, mermaid_cursor, h);
+            }
+        }
+        Block::List { items, .. } => {
+            for item in items {
+                for b in &item.blocks {
+                    hash_collapse_states(ctx, uid, b, mermaid_slice, mermaid_cursor, h);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn effective_block_hash(
+    ctx: &egui::Context,
+    uid: u64,
+    block: &Block,
+    doc: &Doc,
+    is_first: bool,
+    mermaid_slice: &[(u64, usize)],
+) -> u64 {
+    let base = hash_block(block, doc, is_first);
+    if mermaid_slice.is_empty() && !has_collapsible(block) {
+        return base;
+    }
+    let mut h = DefaultHasher::new();
+    base.hash(&mut h);
+    let mut cursor = 0usize;
+    hash_collapse_states(ctx, uid, block, mermaid_slice, &mut cursor, &mut h);
+    h.finish()
+}
+
+fn rebuild_block_metadata(
+    doc: &Doc,
+    mermaid_start_per_block: &mut Vec<usize>,
+    mermaid_cards: &mut Vec<(u64, usize)>,
+    collapsible_blocks: &mut Vec<usize>,
+) {
+    mermaid_start_per_block.clear();
+    mermaid_cards.clear();
+    collapsible_blocks.clear();
+    mermaid_start_per_block.reserve(doc.blocks.len() + 1);
+    let mut counts = HashMap::new();
+    for (i, b) in doc.blocks.iter().enumerate() {
+        mermaid_start_per_block.push(mermaid_cards.len());
+        collect_mermaid_cards_in_block(b, &mut counts, mermaid_cards);
+        if has_collapsible(b) {
+            collapsible_blocks.push(i);
+        }
+    }
+    mermaid_start_per_block.push(mermaid_cards.len());
+}
+
 struct Rcx<'a> {
     th: &'a Theme,
     doc: &'a Doc,
     doc_uid: u64,
     block_idx: usize,
     scroll_sub_idx: usize,
+    mermaid_cards: &'a [(u64, usize)],
+    mermaid_cursor: usize,
     scroll_to: &'a mut Option<String>,
     nav: &'a mut Option<String>,
     actions: &'a mut Actions,
@@ -293,6 +447,23 @@ impl Rcx<'_> {
         let sub = self.scroll_sub_idx;
         self.scroll_sub_idx += 1;
         (kind, self.doc_uid, self.block_idx, sub)
+    }
+
+    fn next_mermaid_card_id(&mut self, code: &str) -> egui::Id {
+        if let Some(&(code_hash, occ)) = self.mermaid_cards.get(self.mermaid_cursor) {
+            self.mermaid_cursor += 1;
+            mermaid_card_id(self.doc_uid, code_hash, occ)
+        } else {
+            let sub = self.scroll_sub_idx;
+            self.scroll_sub_idx += 1;
+            egui::Id::unique((
+                "mermaid_card_fallback",
+                self.doc_uid,
+                self.block_idx,
+                sub,
+                hash_str(code),
+            ))
+        }
     }
 
     fn check_scroll(&mut self, ui: &egui::Ui, anchor: &str, rect: Rect) {
@@ -375,6 +546,9 @@ impl PreviewState {
         self.heights.clear();
         self.cum_heights.clear();
         self.height_by_hash.clear();
+        self.mermaid_start_per_block.clear();
+        self.mermaid_cards.clear();
+        self.collapsible_blocks.clear();
         self.has_layout = false;
     }
 
@@ -392,6 +566,7 @@ impl PreviewState {
 
     pub fn can_precompute_sync(
         &self,
+        ctx: &egui::Context,
         doc_key: u64,
         th: &Theme,
         code_line_numbers: bool,
@@ -409,7 +584,7 @@ impl PreviewState {
             && self.style_key.para_spacing_bits == th.para_spacing.to_bits()
             && self.style_key.code_line_numbers == code_line_numbers
             && self.style_key.ppp_bits == ppp.to_bits()
-            && self.style_key.font_gen == crate::fonts::font_generation()
+            && self.style_key.font_gen == crate::fonts::font_generation_for(ctx)
     }
 
     #[cfg(test)]
@@ -443,7 +618,7 @@ impl PreviewState {
             para_spacing_bits: th.para_spacing.to_bits(),
             code_line_numbers: opts.code_line_numbers,
             ppp_bits: ui.ctx().pixels_per_point().to_bits(),
-            font_gen: crate::fonts::font_generation(),
+            font_gen: crate::fonts::font_generation_for(ui.ctx()),
         };
 
         let ctx = ui.ctx().clone();
@@ -464,6 +639,9 @@ impl PreviewState {
             style_key,
             heights_width,
             block_hashes,
+            mermaid_start_per_block,
+            mermaid_cards,
+            collapsible_blocks,
             heights,
             cum_heights,
             height_by_hash,
@@ -522,24 +700,45 @@ impl PreviewState {
                                 *style_key = cur_style_key;
                                 *heights_width = width;
                                 *has_layout = true;
+                                rebuild_block_metadata(doc, mermaid_start_per_block, mermaid_cards, collapsible_blocks);
                                 *block_hashes = doc
                                     .blocks
                                     .iter()
                                     .enumerate()
-                                    .map(|(i, b)| hash_block(b, doc, i == 0))
+                                    .map(|(i, b)| {
+                                        effective_block_hash(
+                                            &ctx,
+                                            uid,
+                                            b,
+                                            doc,
+                                            i == 0,
+                                            &mermaid_cards[mermaid_start_per_block[i]..mermaid_start_per_block[i + 1]],
+                                        )
+                                    })
                                     .collect();
                                 *heights = vec![None; doc.blocks.len()];
                                 *cached_doc_key = doc_key;
                             } else if *cached_doc_key != doc_key
                                 || heights.len() != doc.blocks.len()
                                 || block_hashes.len() != doc.blocks.len()
+                                || mermaid_start_per_block.len() != doc.blocks.len() + 1
                             {
                                 layout_changed = true;
+                                rebuild_block_metadata(doc, mermaid_start_per_block, mermaid_cards, collapsible_blocks);
                                 let new_hashes: Vec<u64> = doc
                                     .blocks
                                     .iter()
                                     .enumerate()
-                                    .map(|(i, b)| hash_block(b, doc, i == 0))
+                                    .map(|(i, b)| {
+                                        effective_block_hash(
+                                            &ctx,
+                                            uid,
+                                            b,
+                                            doc,
+                                            i == 0,
+                                            &mermaid_cards[mermaid_start_per_block[i]..mermaid_start_per_block[i + 1]],
+                                        )
+                                    })
                                     .collect();
                                 let mut new_heights = Vec::with_capacity(new_hashes.len());
                                 for &h in &new_hashes {
@@ -552,6 +751,17 @@ impl PreviewState {
                                 *block_hashes = new_hashes;
                                 *heights = new_heights;
                                 *cached_doc_key = doc_key;
+                            } else {
+                                for &idx in collapsible_blocks.iter() {
+                                    let slice =
+                                        &mermaid_cards[mermaid_start_per_block[idx]..mermaid_start_per_block[idx + 1]];
+                                    let cur_h = effective_block_hash(&ctx, uid, &doc.blocks[idx], doc, idx == 0, slice);
+                                    if cur_h != block_hashes[idx] {
+                                        block_hashes[idx] = cur_h;
+                                        heights[idx] = height_by_hash.get(&cur_h).copied();
+                                        layout_changed = true;
+                                    }
+                                }
                             }
                             let mut rcx = Rcx {
                                 th,
@@ -559,6 +769,8 @@ impl PreviewState {
                                 doc_uid: uid,
                                 block_idx: 0,
                                 scroll_sub_idx: 0,
+                                mermaid_cards: mermaid_cards.as_slice(),
+                                mermaid_cursor: 0,
                                 scroll_to,
                                 nav: &mut nav,
                                 actions: &mut actions,
@@ -584,6 +796,7 @@ impl PreviewState {
                                 let start = ui.cursor().top();
                                 rcx.block_idx = i;
                                 rcx.scroll_sub_idx = 0;
+                                rcx.mermaid_cursor = mermaid_start_per_block[i];
                                 let bg_slot =
                                     (opts.highlight_block == Some(i)).then(|| ui.painter().add(egui::Shape::Noop));
                                 render_block(ui, block, &mut rcx, i == 0);
@@ -622,6 +835,15 @@ impl PreviewState {
                                     );
                                 }
                                 let measured = end - start;
+                                if collapsible_blocks.binary_search(&i).is_ok() {
+                                    let slice =
+                                        &mermaid_cards[mermaid_start_per_block[i]..mermaid_start_per_block[i + 1]];
+                                    let post_h = effective_block_hash(&ctx, uid, block, doc, i == 0, slice);
+                                    if post_h != block_hashes[i] {
+                                        block_hashes[i] = post_h;
+                                        layout_changed = true;
+                                    }
+                                }
                                 if heights[i].is_none_or(|old| (old - measured).abs() > 0.5) {
                                     layout_changed = true;
                                 }
@@ -704,6 +926,10 @@ pub fn render_doc_inline(
 ) {
     let mut actions = Actions::default();
     let mut nav: Option<String> = None;
+    let mut mermaid_starts = Vec::new();
+    let mut mermaid_cards = Vec::new();
+    let mut collapsible = Vec::new();
+    rebuild_block_metadata(doc, &mut mermaid_starts, &mut mermaid_cards, &mut collapsible);
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let mut rcx = Rcx {
         th,
@@ -711,6 +937,8 @@ pub fn render_doc_inline(
         doc_uid: uid,
         block_idx: 0,
         scroll_sub_idx: 0,
+        mermaid_cards: mermaid_cards.as_slice(),
+        mermaid_cursor: 0,
         scroll_to,
         nav: &mut nav,
         actions: &mut actions,
@@ -724,6 +952,7 @@ pub fn render_doc_inline(
     for (i, b) in doc.blocks.iter().enumerate() {
         rcx.block_idx = i;
         rcx.scroll_sub_idx = 0;
+        rcx.mermaid_cursor = mermaid_starts[i];
         render_block(ui, b, &mut rcx, i == 0);
     }
     rcx.block_idx = doc.blocks.len();
@@ -778,8 +1007,8 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
         }
         Block::Code { lang, code } => {
             if lang.eq_ignore_ascii_case("mermaid") {
-                let card_id = rcx.next_scroll_id("mermaid_card");
-                render_mermaid_card(ui, code, rcx.th, card_id);
+                let state_id = rcx.next_mermaid_card_id(code);
+                render_mermaid_card(ui, code, rcx.th, state_id);
             } else {
                 let scroll_id = rcx.next_scroll_id("code_scroll");
                 render_code(ui, lang, code, rcx.th, rcx.code_line_numbers, scroll_id);
@@ -900,9 +1129,8 @@ fn render_block(ui: &mut egui::Ui, block: &Block, rcx: &mut Rcx, first: bool) {
     }
 }
 
-fn render_mermaid_card(ui: &mut egui::Ui, code: &str, th: &Theme, card_id: (&'static str, u64, usize, usize)) {
+fn render_mermaid_card(ui: &mut egui::Ui, code: &str, th: &Theme, state_id: egui::Id) {
     let size = th.size;
-    let state_id = ui.make_persistent_id(card_id);
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), state_id, true);
 
     egui::Frame::new()
@@ -936,6 +1164,7 @@ fn render_mermaid_card(ui: &mut egui::Ui, code: &str, th: &Theme, card_id: (&'st
             if hdr_resp.clicked() {
                 state.toggle(ui);
                 state.store(ui.ctx());
+                ui.ctx().request_repaint();
             }
             if state.is_open() {
                 ui.add_space(size * 0.45);
@@ -962,7 +1191,7 @@ fn render_mermaid_card(ui: &mut egui::Ui, code: &str, th: &Theme, card_id: (&'st
                     let needs_scroll = galley.size().x > ui.available_width() + 0.5;
                     let vis = theme::configure_horizontal_scroll(ui, needs_scroll);
                     egui::ScrollArea::horizontal()
-                        .id_salt(("mermaid_code_scroll", card_id))
+                        .id_salt(("mermaid_code_scroll", state_id))
                         .scroll_bar_visibility(vis)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
@@ -1043,6 +1272,7 @@ fn render_details(ui: &mut egui::Ui, id: usize, summary: &str, default_open: boo
             if hdr_resp.clicked() {
                 state.toggle(ui);
                 state.store(ui.ctx());
+                ui.ctx().request_repaint();
             }
             if state.is_open() && !blocks.is_empty() {
                 ui.add_space(size * 0.45);
@@ -1054,6 +1284,8 @@ fn render_details(ui: &mut egui::Ui, id: usize, summary: &str, default_open: boo
                 );
                 ui.add_space(size * 0.45);
                 render_blocks(ui, blocks, rcx);
+            } else if !blocks.is_empty() {
+                rcx.mermaid_cursor += count_mermaid_in_blocks(blocks);
             }
         });
 }
@@ -2548,5 +2780,109 @@ TABLE_AFTER_PARAGRAPH
                 "{theme_id:?}: mermaid source should show again when re-expanded"
             );
         }
+    }
+
+    #[test]
+    fn collapsible_mermaid_and_details_keep_distinct_cached_heights_across_toggle() {
+        let md_v1 = "<details>\n<summary>折叠详情</summary>\n\n内部详情段落\n\n</details>\n\n```mermaid\nflowchart TD\n  Start --> Middle\n  Middle --> End\n```\n";
+        let md_v2 = format!("新增前导段落\n\n{md_v1}");
+
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+        let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
+        let opts = ParseOptions {
+            sup_sub: false,
+            front_matter: false,
+            math: true,
+        };
+        let doc1 = markdown::parse(md_v1, &th, &opts);
+        let doc2 = markdown::parse(&md_v2, &th, &opts);
+
+        let mut preview = PreviewState::default();
+        let preview_opts = PreviewOptions {
+            base_dir: None,
+            code_line_numbers: true,
+            max_content_width: 0.0,
+            allow_local_open: true,
+            pending_images: None,
+            highlight_block: None,
+        };
+        let click_at = |p: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let run = |preview: &mut PreviewState, doc: &Doc, doc_key: u64, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(560.0, 640.0))),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = preview.ui(ui, 999, doc, &th, doc_key, preview_opts);
+                });
+            });
+            out.textures_delta.clear();
+            let mut rects = Vec::new();
+            let mut texts = Vec::new();
+            for cs in &out.shapes {
+                collect_clipped_rects_and_texts(&cs.shape, cs.clip_rect, &mut rects, &mut texts);
+            }
+            texts
+                .into_iter()
+                .map(|t| (t.pos, t.galley.text().to_string()))
+                .collect::<Vec<_>>()
+        };
+
+        let t1 = run(&mut preview, &doc1, 1, Vec::new());
+        let mermaid_expanded_hash = preview.block_hashes[1];
+        let mermaid_expanded_h = preview.heights[1].unwrap();
+        assert_eq!(
+            preview.height_by_hash.get(&mermaid_expanded_hash).copied(),
+            Some(mermaid_expanded_h)
+        );
+
+        // 折叠 Mermaid 卡片后，height_by_hash 应保留原展开高度，并用不同 hash 存储折叠高度
+        let m_title = t1
+            .iter()
+            .find(|(_, txt)| txt.contains("Mermaid 图表（导出 HTML 后渲染）"))
+            .unwrap()
+            .0;
+        let t2 = run(&mut preview, &doc1, 1, click_at(m_title + vec2(10.0, 6.0)));
+        assert!(!t2.iter().any(|(_, txt)| txt.contains("Start --> Middle")));
+        let mermaid_collapsed_hash = preview.block_hashes[1];
+        let mermaid_collapsed_h = preview.heights[1].unwrap();
+        assert_ne!(mermaid_collapsed_hash, mermaid_expanded_hash);
+        assert!(mermaid_collapsed_h < mermaid_expanded_h);
+        assert_eq!(
+            preview.height_by_hash.get(&mermaid_expanded_hash).copied(),
+            Some(mermaid_expanded_h)
+        );
+        assert_eq!(
+            preview.height_by_hash.get(&mermaid_collapsed_hash).copied(),
+            Some(mermaid_collapsed_h)
+        );
+
+        // 在上方插入新段落后，Mermaid 索引右移，但其折叠状态（隐藏源码）应保持不变！
+        let t3 = run(&mut preview, &doc2, 2, Vec::new());
+        assert!(
+            !t3.iter().any(|(_, txt)| txt.contains("Start --> Middle")),
+            "inserting a paragraph above should not reset Mermaid collapsed state"
+        );
     }
 }

@@ -37,16 +37,39 @@ pub fn sorted_char_range(r: CCursorRange) -> Range<usize> {
     a.min(b)..a.max(b)
 }
 
+fn clamp_cursor_and_selection_with_max(ctx: &egui::Context, uid: u64, max_c: usize) -> Option<(usize, Range<usize>)> {
+    let state = egui::TextEdit::load_state(ctx, editor_id(uid))?;
+    let cr = state.cursor.char_range()?;
+    let primary = cr.primary.index.0.min(max_c);
+    let r = sorted_char_range(cr);
+    Some((primary, r.start.min(max_c)..r.end.min(max_c)))
+}
+
 pub fn current_cursor_and_selection_chars(ctx: &egui::Context, uid: u64, text: &str) -> (usize, Range<usize>) {
-    if let Some(state) = egui::TextEdit::load_state(ctx, editor_id(uid))
-        && let Some(cr) = state.cursor.char_range()
+    if egui::TextEdit::load_state(ctx, editor_id(uid))
+        .and_then(|s| s.cursor.char_range())
+        .is_none()
     {
-        let max_c = text.chars().count();
-        let primary = cr.primary.index.0.min(max_c);
-        let r = sorted_char_range(cr);
-        return (primary, r.start.min(max_c)..r.end.min(max_c));
+        return (0, 0..0);
     }
-    (0, 0..0)
+    let max_c = text.chars().count();
+    clamp_cursor_and_selection_with_max(ctx, uid, max_c).unwrap_or((0, 0..0))
+}
+
+/// 读取当前光标和选区字符偏移：当 `Highlighter` 行索引已同步时直接 O(1) 读取缓存总字符数，避免全文扫描。
+pub fn current_cursor_and_selection_chars_cached(ctx: &egui::Context, doc: &Document) -> (usize, Range<usize>) {
+    if egui::TextEdit::load_state(ctx, editor_id(doc.uid))
+        .and_then(|s| s.cursor.char_range())
+        .is_none()
+    {
+        return (0, 0..0);
+    }
+    let max_c = if doc.hl.is_line_index_synced(doc.version, doc.text.len()) {
+        doc.hl.total_chars()
+    } else {
+        doc.text.chars().count()
+    };
+    clamp_cursor_and_selection_with_max(ctx, doc.uid, max_c).unwrap_or((0, 0..0))
 }
 
 pub fn current_selection_chars(ctx: &egui::Context, uid: u64, text: &str) -> Range<usize> {
@@ -54,8 +77,8 @@ pub fn current_selection_chars(ctx: &egui::Context, uid: u64, text: &str) -> Ran
 }
 
 pub fn current_cursor_byte(ctx: &egui::Context, doc: &Document) -> usize {
-    let r = current_selection_chars(ctx, doc.uid, &doc.text);
-    char_to_byte(&doc.text, r.start)
+    let (_, r) = current_cursor_and_selection_chars_cached(ctx, doc);
+    doc.hl.char_to_byte_fast(&doc.text, r.start)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +92,7 @@ pub struct CursorPosition {
 }
 
 /// 纯函数计算主光标的 1-based 行列号与选区字数（正确处理中文、Emoji 与 `\r\n`）。
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn compute_cursor_position(text: &str, primary_char: usize, sel_chars: Range<usize>) -> CursorPosition {
     let sel_start = sel_chars.start.min(sel_chars.end);
     let sel_end = sel_chars.start.max(sel_chars.end);
@@ -109,7 +132,7 @@ pub fn compute_cursor_position(text: &str, primary_char: usize, sel_chars: Range
 
 /// 利用 `Highlighter` 已缓存的行起始字符索引，以 O(log L) 计算当前光标行列与选区字符数。
 pub fn cursor_position_cached(ctx: &egui::Context, doc: &Document) -> CursorPosition {
-    let (primary, sel) = current_cursor_and_selection_chars(ctx, doc.uid, &doc.text);
+    let (primary, sel) = current_cursor_and_selection_chars_cached(ctx, doc);
     let starts = doc.hl.line_start_chars();
     let line_idx = starts.partition_point(|&s| s <= primary).saturating_sub(1);
     CursorPosition {
@@ -330,29 +353,74 @@ fn is_closing_delim(ch: char) -> bool {
     )
 }
 
-/// 判断给定字节偏移是否处于围栏代码块（``` / ~~~）内部。
-pub fn is_in_fenced_code(text: &str, byte_pos: usize) -> bool {
-    let prefix = &text[..byte_pos.min(text.len())];
-    let mut fence: Option<(char, usize)> = None;
-    for line in prefix.split('\n') {
-        let trimmed = line.trim_start();
-        let first = match trimmed.chars().next() {
-            Some(c @ ('`' | '~')) => c,
-            _ => continue,
-        };
-        let count = trimmed.chars().take_while(|&c| c == first).count();
-        if count < 3 {
-            continue;
-        }
-        match fence {
-            None => fence = Some((first, count)),
-            Some((fc, fl)) if fc == first && count >= fl && trimmed[count..].trim().is_empty() => {
-                fence = None;
-            }
-            _ => {}
-        }
+/// 推进单行 CommonMark 围栏代码块状态（允许最多 3 个前导空格、不支持 Tab；
+/// 开围栏为反引号时 info string 不能含反引号；闭围栏需同字符且长度 >= 开围栏且无尾部非空白字符）。
+/// 返回 `(更新后的围栏状态, 当前行是否位于围栏开闭行或围栏内部)`。
+pub fn step_fence_line(fence: Option<(char, usize)>, raw_line: &str) -> (Option<(char, usize)>, bool) {
+    let no_eol = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+    let was_open = fence.is_some();
+    if no_eol.starts_with('\t') {
+        return (fence, was_open);
     }
-    fence.is_some()
+    let leading_spaces = no_eol.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 {
+        return (fence, was_open);
+    }
+    let trimmed = &no_eol[leading_spaces..];
+    let Some(first @ ('`' | '~')) = trimmed.chars().next() else {
+        return (fence, was_open);
+    };
+    let count = trimmed.bytes().take_while(|&b| b == first as u8).count();
+    if count < 3 {
+        return (fence, was_open);
+    }
+    match fence {
+        None => {
+            if first == '`' && trimmed[count..].contains('`') {
+                (None, false)
+            } else {
+                (Some((first, count)), true)
+            }
+        }
+        Some((fc, fl)) if fc == first && count >= fl && trimmed[count..].trim().is_empty() => (None, true),
+        Some(_) => (fence, true),
+    }
+}
+
+/// 扫描至 `upto_line_start`（若非 0 须指向行首）之前的全部行，返回进入该行时的围栏状态。
+pub fn fence_state_before_line(text: &str, upto_line_start: usize) -> Option<(char, usize)> {
+    let end = upto_line_start.min(text.len());
+    if end == 0 {
+        return None;
+    }
+    let before = if text.as_bytes()[end - 1] == b'\n' {
+        &text[..end - 1]
+    } else {
+        &text[..end]
+    };
+    let mut fence = None;
+    for line in before.split('\n') {
+        fence = step_fence_line(fence, line).0;
+    }
+    fence
+}
+
+/// 判断给定字节偏移是否处于围栏代码块（``` / ~~~）内部或围栏边界行上。
+pub fn is_in_fenced_code(text: &str, byte_pos: usize) -> bool {
+    let mut pos = byte_pos.min(text.len());
+    while pos > 0 && !text.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    // 使用光标所在行的完整行尾，避免 ```` ```foo``` ```` 在光标位于行中被误判为开围栏。
+    let line_end = text[pos..].find('\n').map(|i| pos + i).unwrap_or(text.len());
+    let mut fence = None;
+    let mut last_in_fence = false;
+    for line in text[..line_end].split('\n') {
+        let (next, in_fence) = step_fence_line(fence, line);
+        fence = next;
+        last_in_fence = in_fence;
+    }
+    fence.is_some() || last_in_fence
 }
 
 /// 纯函数自动补全规则：支持有选区包裹、中英文成对补全、跳过已有右符号、don't/三反引号防误触、空对同删。
@@ -458,30 +526,27 @@ pub fn fence_enter_patch(text: &str, sel_chars: Range<usize>) -> Option<TextPatc
     }
 
     let line_start = text[..b_pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    if fence_state_before_line(text, line_start).is_some() {
+        return None;
+    }
     let line_before = &text[line_start..b_pos];
-    let trimmed = line_before.trim_start();
-    let indent = &line_before[..line_before.len() - trimmed.len()];
-    let fence_ch = trimmed.chars().next().filter(|&c| c == '`' || c == '~')?;
-    let fence_len = trimmed.chars().take_while(|&c| c == fence_ch).count();
-    if fence_len < 3 {
+    let leading_spaces = line_before.bytes().take_while(|&b| b == b' ').count();
+    let indent = &line_before[..leading_spaces];
+    let (Some((fence_ch, fence_len)), true) = step_fence_line(None, line_before) else {
         return None;
-    }
-    let info = trimmed[fence_len..].trim();
-    if info.contains(fence_ch) {
-        return None;
-    }
+    };
 
-    // 统计全文该围栏符号的围栏行总数，奇数说明尚未闭合
-    let mut fence_lines = 0usize;
-    for line in text.lines() {
-        let t = line.trim_start();
-        let cnt = t.chars().take_while(|&c| c == fence_ch).count();
-        if cnt >= 3 {
-            fence_lines += 1;
+    // 检查光标之后是否已有与之匹配的闭合围栏
+    let rest = after
+        .strip_prefix("\r\n")
+        .or_else(|| after.strip_prefix('\n'))
+        .unwrap_or("");
+    if !rest.is_empty() {
+        let mut state = Some((fence_ch, fence_len));
+        for line in rest.split('\n') {
+            state = step_fence_line(state, line).0;
+            state?;
         }
-    }
-    if fence_lines.is_multiple_of(2) {
-        return None;
     }
 
     let fence: String = std::iter::repeat_n(fence_ch, fence_len).collect();
@@ -773,10 +838,12 @@ pub fn show_synced(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig, ap
     process_pre_events(&ctx, doc, cfg, &mut pending_images);
 
     let id = editor_id(doc.uid);
+    let version = doc.version;
+    let total_lines = doc.hl.ensure_line_index(version, doc.text.as_str());
     let mut scroll_target_char: Option<usize> = None;
     if let Some(byte_range) = doc.pending_selection.take() {
-        let c0 = byte_to_char(&doc.text, byte_range.start);
-        let c1 = byte_to_char(&doc.text, byte_range.end);
+        let c0 = doc.hl.byte_to_char_fast(&doc.text, byte_range.start);
+        let c1 = doc.hl.byte_to_char_fast(&doc.text, byte_range.end);
         let cr = if c0 == c1 {
             CCursorRange::one(CCursor::new(c0))
         } else {
@@ -794,10 +861,9 @@ pub fn show_synced(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig, ap
     let theme_id = crate::theme::current_id(&ctx);
     let font_id = egui::FontId::new(cfg.font_size, FontFamily::Name("editor".into()));
     let uid = doc.uid;
-    let version = doc.version;
     let max_width = cfg.max_content_width;
     let has_selection = {
-        let r = current_selection_chars(&ctx, uid, &doc.text);
+        let r = current_cursor_and_selection_chars_cached(&ctx, doc).1;
         r.start < r.end
     };
 
@@ -829,7 +895,7 @@ pub fn show_synced(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig, ap
             } else if pending.preview_scroll_y >= pending.preview_max_scroll_y {
                 ed_max
             } else if let Some(galley) = doc.hl.cached_galley() {
-                let char_idx = byte_to_char(&doc.text, pending.target_byte);
+                let char_idx = doc.hl.byte_to_char_fast(&doc.text, pending.target_byte);
                 let cursor_top = galley.pos_from_cursor(CCursor::new(char_idx)).top();
                 let block_y = if cursor_top <= 0.5 {
                     0.0
@@ -864,7 +930,6 @@ pub fn show_synced(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig, ap
 
     let sa_out = {
         let Document { text, hl, find, .. } = doc;
-        let total_lines = hl.ensure_line_index(version, text.as_str());
         let find_synced = find.open
             && find.is_synced_with(version)
             && !find.matches.is_empty()
@@ -1176,13 +1241,14 @@ pub fn show_synced(ui: &mut egui::Ui, doc: &mut Document, cfg: &EditorConfig, ap
         let galley_top_in_content = (galley_pos_y + offset_at_begin - sa_out.inner_rect.top()).max(0.0);
         let rel_y = (new_ed_y - galley_top_in_content).max(0.0);
         let top_char = galley.cursor_from_pos(vec2(0.0, rel_y)).index.0;
-        top_byte = char_to_byte(&doc.text, top_char);
+        top_byte = doc.hl.char_to_byte_fast(&doc.text, top_char);
     }
 
     doc.editor_top_byte = top_byte;
     if changed {
         let dirty_changed = doc.refresh_dirty();
         doc.bump_version();
+        doc.hl.bind_bumped_version(doc.version, &doc.text);
         doc.find.invalidate();
         if dirty_changed || doc.find.open {
             ctx.request_repaint();
@@ -1862,5 +1928,36 @@ mod tests {
                 "gutter should render line number {n}"
             );
         }
+    }
+
+    #[test]
+    fn commonmark_fence_detection_and_enter_completion_edge_cases() {
+        // 1. 4 个空格缩进或 Tab 开头属于缩进代码块，不开启围栏
+        let indented = "    ```rust\nlet x = 1;\n";
+        assert!(!is_in_fenced_code(indented, indented.find("let").unwrap()));
+        let tabbed = "\t```rust\nlet x = 1;\n";
+        assert!(!is_in_fenced_code(tabbed, tabbed.find("let").unwrap()));
+
+        // 2. 单行内联三反引号 ```` ```foo``` ```` 的 info 含反引号，不是围栏
+        let inline_triple = "```foo``` bar\n正文内容";
+        assert!(!is_in_fenced_code(inline_triple, 4));
+        assert!(!is_in_fenced_code(inline_triple, inline_triple.len()));
+
+        // 3. ~~~ 嵌套在 ``` 内不应错误关闭 ```，仅同字符且 >= 开围栏长度方闭合
+        let mixed = "````md\n~~~\ncode inside\n```\nstill inside\n````\nafter";
+        assert!(is_in_fenced_code(mixed, mixed.find("code inside").unwrap()));
+        assert!(is_in_fenced_code(mixed, mixed.find("still inside").unwrap()));
+        assert!(!is_in_fenced_code(mixed, mixed.find("after").unwrap()));
+
+        // 4. fence_enter_patch：外部已有 ~~~ 闭合围栏时，内部写 ```rust 不应破坏外层或误补全
+        let inside_tilde = "~~~\n```rust\n~~~";
+        let pos_c = byte_to_char(inside_tilde, "~~~\n```rust".len());
+        assert!(fence_enter_patch(inside_tilde, pos_c..pos_c).is_none());
+
+        // 5. 未闭合 ```rust 后即使下方存在 ~~~，也应补全 ```
+        let unclosed_with_tilde = "```rust\n~~~";
+        let end_line1 = byte_to_char(unclosed_with_tilde, "```rust".len());
+        let p = fence_enter_patch(unclosed_with_tilde, end_line1..end_line1).unwrap();
+        assert_eq!(p.insert, "\n\n```");
     }
 }

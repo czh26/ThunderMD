@@ -565,6 +565,36 @@ impl Command {
                 | Self::PastePlain
         )
     }
+
+    /// 判断是否为仅作用于 Markdown 编辑区的格式/内容修改快捷键；
+    /// 非编辑区输入控件（设置、搜索、查找等）获焦时不应触发这些命令。
+    pub fn is_editor_mutation_shortcut(self) -> bool {
+        matches!(
+            self,
+            Self::Bold
+                | Self::Italic
+                | Self::Strikethrough
+                | Self::Highlight
+                | Self::InlineCode
+                | Self::CodeBlock
+                | Self::InsertLink
+                | Self::InsertImage
+                | Self::Heading1
+                | Self::Heading2
+                | Self::Heading3
+                | Self::Heading4
+                | Self::Heading5
+                | Self::Heading6
+                | Self::HeadingPromote
+                | Self::HeadingDemote
+                | Self::BlockQuote
+                | Self::OrderedList
+                | Self::BulletList
+                | Self::TaskList
+                | Self::InsertTable
+                | Self::PastePlain
+        )
+    }
 }
 
 #[cfg(test)]

@@ -295,6 +295,7 @@ impl MdApp {
                         } else if (doc.scroll_sync.editor_dirty_sync
                             || doc.scroll_sync.last_synced_version != doc_version)
                             && doc.preview.can_precompute_sync(
+                                &ctx,
                                 key,
                                 th,
                                 code_line_numbers,
@@ -410,7 +411,6 @@ impl MdApp {
             || self.pending_overwrite_save.is_some()
             || self.recovery_dialog_open
             || self.stats_popup_open
-            || self.table_dialog_open
             || self.goto_line_open
             || self.palette.open;
         let cfg = ManualViewCfg {
@@ -432,6 +432,7 @@ impl MdApp {
                 ManualAction::EnableSetting(dep) => match dep {
                     SettingDep::SupSub => self.settings.sup_sub = true,
                     SettingDep::FrontMatter => self.settings.front_matter = true,
+                    SettingDep::Math => self.settings.math = true,
                 },
             }
         }

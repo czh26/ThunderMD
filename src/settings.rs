@@ -323,7 +323,7 @@ impl Settings {
         for r in &mut self.recent_files {
             if crate::sidebar::files::paths_eq(&r.path, &old_clean) {
                 r.path = new_clean.clone();
-            } else if let Ok(rel) = r.path.strip_prefix(&old_clean) {
+            } else if let Some(rel) = crate::sidebar::files::strip_path_prefix_ci(&r.path, &old_clean) {
                 r.path = new_clean.join(rel);
             }
         }
@@ -345,15 +345,8 @@ impl Settings {
 
     pub fn delete_recent_prefix(&mut self, deleted: &Path) {
         let del_clean = crate::winutil::clean_path(deleted);
-        let del_lower = del_clean.to_string_lossy().to_ascii_lowercase();
-        let prefix_bs = format!("{del_lower}\\");
-        let prefix_fs = format!("{del_lower}/");
-        self.recent_files.retain(|r| {
-            let p_lower = crate::winutil::clean_path(&r.path)
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            p_lower != del_lower && !p_lower.starts_with(&prefix_bs) && !p_lower.starts_with(&prefix_fs)
-        });
+        self.recent_files
+            .retain(|r| !crate::sidebar::files::path_starts_with_ci(&r.path, &del_clean));
     }
 
     /// 对持久化配置做一次性默认值迁移：旧版 `paste_html_as_md` 默认是 `true`，
@@ -593,5 +586,28 @@ mod tests {
         let json = serde_json::to_string(&search).unwrap();
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.sidebar_tab, SidebarTab::Search);
+    }
+
+    #[test]
+    fn rename_recent_and_delete_prefix_are_case_insensitive_on_windows() {
+        let mut s = Settings::default();
+        s.record_recent_file(Path::new(r"C:\Notes\Dir\Sub\one.md"));
+        s.record_recent_file(Path::new(r"C:\Notes\Other\keep.md"));
+
+        s.rename_recent(Path::new(r"c:\notes\dir"), Path::new(r"C:\Notes\Renamed"));
+        assert!(
+            s.recent_files
+                .iter()
+                .any(|r| crate::sidebar::files::paths_eq(&r.path, Path::new(r"C:\Notes\Renamed\Sub\one.md"))),
+            "renamed path should update child recent entry: {:?}",
+            s.recent_files
+        );
+
+        s.delete_recent_prefix(Path::new(r"c:\notes\RENAMED"));
+        assert_eq!(s.recent_files.len(), 1);
+        assert!(crate::sidebar::files::paths_eq(
+            &s.recent_files[0].path,
+            Path::new(r"C:\Notes\Other\keep.md")
+        ));
     }
 }

@@ -5,7 +5,7 @@ use crate::dialog;
 use crate::keymap::Keymap;
 use crate::markdown::bold_family;
 use crate::settings::RecentFile;
-use crate::sidebar::files::{is_markdown_file, natural_cmp, path_starts_with_ci, paths_eq};
+use crate::sidebar::files::{is_markdown_file, natural_cmp, paths_eq, strip_path_prefix_ci};
 use crate::theme::{self, TOP_BAR_H};
 use crate::winutil;
 use eframe::egui::{
@@ -13,7 +13,7 @@ use eframe::egui::{
     StrokeKind, UiBuilder, pos2, vec2,
 };
 use std::collections::HashSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 pub const MAX_WORKSPACE_CANDIDATES: usize = 2000;
@@ -1153,23 +1153,12 @@ pub fn rank_commands(
 }
 
 fn relative_display_path(path: &Path, root: Option<&Path>) -> String {
-    if let Some(r) = root {
-        if let Ok(rel) = path.strip_prefix(r) {
-            let s = rel.to_string_lossy().replace('\\', "/");
-            if !s.is_empty() {
-                return s;
-            }
-        } else if path_starts_with_ci(path, r) {
-            let root_comps = r.components().filter(|c| !matches!(c, Component::CurDir)).count();
-            let rel: PathBuf = path
-                .components()
-                .filter(|c| !matches!(c, Component::CurDir))
-                .skip(root_comps)
-                .collect();
-            let s = rel.to_string_lossy().replace('\\', "/");
-            if !s.is_empty() {
-                return s;
-            }
+    if let Some(r) = root
+        && let Some(rel) = strip_path_prefix_ci(path, r)
+    {
+        let s = rel.to_string_lossy().replace('\\', "/");
+        if !s.is_empty() {
+            return s;
         }
     }
     path.display().to_string()

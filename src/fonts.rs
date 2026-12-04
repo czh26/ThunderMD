@@ -13,13 +13,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
-static FONT_GENERATION: AtomicU64 = AtomicU64::new(1);
+fn font_gen_id() -> egui::Id {
+    egui::Id::unique("thundermd_ctx_font_gen")
+}
 
-pub fn font_generation() -> u64 {
-    FONT_GENERATION.load(Ordering::Relaxed)
+pub fn font_generation_for(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp::<u64>(font_gen_id()).unwrap_or(1))
 }
 
 #[derive(Clone, Debug)]
@@ -603,7 +604,8 @@ fn cjk_for_mid(
 pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: &FontChoice) {
     let fonts = build_fonts(catalog, choice);
     ctx.set_fonts(fonts);
-    FONT_GENERATION.fetch_add(1, Ordering::Relaxed);
+    let next = font_generation_for(ctx).wrapping_add(1);
+    ctx.data_mut(|d| d.insert_temp(font_gen_id(), next));
 }
 
 fn build_fonts(catalog: Option<&FontCatalog>, choice: &FontChoice) -> FontDefinitions {

@@ -17,7 +17,7 @@
 ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Rust（2024 edition）编写，基于 [eframe / egui](https://github.com/emilk/egui) 即时模式 GUI，并采用 OpenGL（glow）后端渲染，Markdown 解析由 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark) 完成。
 
 - **启动快**：选用 glow 而非 wgpu 后端，冷启动更快；开发构建也会对依赖做优化，调试时界面不卡顿。
-- **体积小**：发布版开启 `lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = true`，并静态链接 VC++ 运行库，产物为单个免安装 exe，零外部 DLL 依赖，运行时不弹出控制台窗口。
+- **体积小**：发布版开启 `lto = "fat"`、`codegen-units = 1`、`panic = "unwind"`、`strip = true`（保留崩溃捕捉与 `crash.log` 堆栈诊断），并静态链接 VC++ 运行库，产物为单个免安装 exe，零外部 DLL 依赖，运行时不弹出控制台窗口。
 - **中文友好**：中文连续行软换行时不额外插入空格、英文行间自动补空格；字体扫描与中英混排度量单独处理，默认字体组合为 Segoe UI / Consolas + 微软雅黑。
 
 ## 📦 下载使用（免安装绿色版）
@@ -35,15 +35,18 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 
 ### 编辑与预览
 
-- **三种视图**：编辑、分屏（默认）、预览，可随时切换；另有**源代码模式**切换。
-- 编辑区内置轻量 **Markdown 语法高亮**，行尾两个空格的硬换行以淡色 `·` 标出。
-- **Markdown 快捷格式化**：支持粗体、斜体、删除线、高亮、行内代码包裹/切换，一至六级标题与升降级，引用、无序/有序/任务列表切换，智能识别剪贴板 URL 插入链接/图片，以及弹窗自定义行列数插入 GFM 表格；所有格式化操作均支持 `Ctrl+Z` 一步撤销。
+- **三种视图与双向同步滚动**：编辑、分屏（默认）、预览，可随时切换；分屏模式下编辑区与预览区按块级位置双向同步滚动，另有**源代码模式**切换。
+- **命令面板与快速跳转**：`Ctrl+Shift+P` 打开命令面板（支持中英文别名、首拼及快捷键检索，最近命令优先），`Ctrl+P` 快速打开工作区/最近文件，`Ctrl+G` 跳转到指定行号或 `行:列`。
+- 编辑区内置轻量 **Markdown 语法高亮**（含 math、HTML 混合块、超长行按需裁剪），行尾两个空格的硬换行以淡色 `·` 标出。
+- **Markdown 快捷格式化**：支持粗体、斜体、删除线、高亮、行内代码包裹/切换，一至六级标题与升降级，引用、无序/有序/任务列表切换，智能识别剪贴板 URL 插入链接/图片，以及弹窗自定义行列数插入 GFM 表格；跨围栏代码块的多行选区会自动跳过围栏内部与边界，所有格式化操作均支持 `Ctrl+Z` 一步撤销。
 - **列表与围栏智能编辑**：在无序、有序、任务列表或引用行按 `Enter` 自动续写前缀（有序编号自动递增，空项逐级退缩进或退出列表）；列表行或多行选区按 `Tab` / `Shift+Tab` 整体缩进或反缩进；代码围栏未闭合时按 `Enter` 自动补全闭合围栏。
 - **自动闭合**括号、引号与代码围栏，可单独设置是否在代码块内生效。
-- **查找与替换**：支持区分大小写、全词匹配和正则表达式。
+- **查找与替换**：支持区分大小写、全词匹配和正则表达式，预览模式下也支持查找跳转与当前命中块高亮。
+- **多编码与大文件支持**：自动识别 UTF-8（含 BOM）、UTF-16 LE/BE、GBK/GB18030、Big5 等编码与 LF/CRLF 换行符，支持从状态栏一键切换；大于 2 MB 文件后台异步加载，大于 20 MB 文件先弹出确认，遇到异常字节时提供只读无损 UTF-8 回退。
+- **崩溃保护与外部变更监测**：编辑过程中按节流将未保存草稿、光标和滚动位置快照至 `.backups`，异常退出重开时弹出恢复面板；后台监测已打开文件的磁盘修改/删除并在保存前防范覆盖冲突。
 - **任务列表可交互**：在预览中点击复选框会同步回写源码。
 - **字数统计**：支持选区统计，可选择排除代码块 / 行内代码、忽略 Markdown 标记符号。
-- **剪贴板增强**：纯文本粘贴；粘贴网页 / 富文本时可自动转为 Markdown（默认关闭）；粘贴剪贴板图片时自动保存为 PNG 到文档同级的 `assets/` 目录并插入图片链接（未保存的新文档存放在系统临时目录）。
+- **剪贴板增强**：纯文本粘贴；粘贴网页 / 富文本时可自动转为 Markdown（默认关闭）；粘贴剪贴板图片时自动保存为 PNG 到文档同级的 `assets/` 目录并插入图片链接（未保存的新文档暂存于临时目录，首次保存时自动迁移并回写链接）。
 - 关闭标签或退出时，如有未保存的修改会弹窗确认。
 
 ### 多文档管理
@@ -52,10 +55,11 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 - **最近文档持久化与置顶**：自动持久化记录最近打开或保存的文档（展示中文相对打开时间），支持一键**置顶 / 取消置顶**常用文档（置顶项优先排列且不被自动淘汰）、在资源管理器中定位、复制完整路径、移除单条记录及一键清空未置顶列表。
 - **多标签页**：支持拖拽重排、右键菜单、同名文件自动消歧，可重新打开刚关闭的标签。
 - **会话恢复**：启动时可恢复上次打开的标签（可在设置中关闭）。
-- **侧边栏**，包含三个面板：
+- **侧边栏**，包含四个面板：
   - 📁 **文件树**：打开文件夹作为工作区，懒加载目录、自然排序（`2.md` < `10.md`），支持新建文件 / 文件夹、行内重命名、移入回收站，并监听文件变化；
   - 📰 **文章列表**：后台扫描工作区内的 Markdown 文件，提取标题（Front Matter `title` → 首个 H1 → 文件名）与摘要；
-  - 🧭 **大纲**：由当前文档标题生成，支持折叠与当前章节高亮，点击跳转。
+  - 🧭 **大纲**：由当前文档标题生成，支持折叠与当前章节高亮，点击跳转；
+  - 🔎 **全局搜索**：后台增量检索工作区内 Markdown 文件（并优先包含已修改未保存标签的当前内存内容），支持区分大小写、全词与正则表达式，点击结果一键打开文件并定位至目标行与列。
 - 支持将文件拖入窗口打开，也支持通过命令行参数打开：`ThunderMd.exe a.md b.md`。
 - **单窗口模式（默认开启）**：已有窗口运行时，双击 `.md` 文件或从命令行再次启动会自动在当前窗口以新标签打开并前置恢复窗口（已打开的文件直接切换到对应标签）；也可在设置中关闭以恢复每次新开窗口。
 
@@ -73,7 +77,8 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 | 代码 | 行内代码（含双反引号）、反引号 / 波浪线围栏代码块、缩进代码块；围栏代码块支持语法高亮、行号与一键复制 |
 | 链接 | 行内、带标题、引用式、尖括号自动链接、裸网址自动识别、文内锚点、`mailto:` 邮箱链接 |
 | 图片 | 行内 / 带标题 / 引用式图片、本地相对路径、`<img width height>` 指定尺寸、可点击图片链接；支持本地与网络图片（PNG、JPEG、GIF、WebP、BMP） |
-| 表格 | GFM 表格、列对齐、单元格内行内格式、`\\|` 转义竖线 |
+| 表格 | GFM 表格、列对齐、单元格内行内格式、`\\|` 转义竖线、HTML 混合 `<table>` 表格 |
+| 公式与图表 | 行内数学公式 `$...$` / 块级公式 `$$...$$` ¹ ²、`mermaid` 流程图/时序图/甘特图卡片（导出时按需注入 KaTeX / Mermaid 渲染脚本） |
 | 脚注与目录 | 数字 / 命名脚注（点击可跳转与返回）、`[TOC]` / `[[TOC]]` / `[[_TOC_]]` 自动目录 ¹ |
 | 分割线与 Emoji | `---` / `***` / `___` 分割线、`:emoji:` 短码 ¹ |
 | 元数据 | YAML（`---`）与 TOML（`+++`）Front Matter ² |
@@ -82,9 +87,9 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 | 转义 | 反斜杠转义、HTML 字符实体 |
 
 ¹ ThunderMD 扩展语法，其他编辑器可能不支持。
-² 受设置项控制：上标 / 下标默认关闭，Front Matter 预览显示默认开启。
+² 受设置项控制：上标 / 下标默认关闭，Front Matter 显示与数学公式渲染默认开启。
 
-围栏代码块语法高亮支持的语言标识符：`c` / `cpp` / `h` / `hpp`、`js` / `jsx` / `mjs`、`ts` / `tsx`、`py` / `python`、`rs` / `rust`、`json` / `jsonc` / `json5`、`bash` / `sh` / `shell` / `zsh`、`sql`、`toml`、`yaml` / `yml`、`go` / `golang`、`java`、`cs` / `csharp`、`kt` / `kotlin`、`swift`、`php`、`html` / `xml` / `svg`、`css` / `scss` / `less`、`powershell` / `ps1` / `pwsh`、`dockerfile` / `docker`、`diff` / `patch`、`md` / `markdown`。
+围栏代码块语法高亮支持的语言标识符：`c` / `cpp` / `h` / `hpp`、`js` / `jsx` / `mjs`、`ts` / `tsx`、`py` / `python`、`rs` / `rust`、`json` / `jsonc` / `json5`、`bash` / `sh` / `shell` / `zsh`、`sql`、`toml`、`yaml` / `yml`、`go` / `golang`、`java`、`cs` / `csharp`、`kt` / `kotlin`、`swift`、`php`、`html` / `xml` / `svg`、`css` / `scss` / `less`、`powershell` / `ps1` / `pwsh`、`dockerfile` / `docker`、`diff` / `patch`、`md` / `markdown`（以及完整语法列表中的所有扩展语言与别名）。
 
 > [!TIP]
 > 按 <kbd>F1</kbd> 打开内置**语法说明书**：按分类浏览所有语法卡片，支持中英文关键词搜索、实时预览、一键复制与插入当前文档，相关卡片上还可直接切换对应设置项。
@@ -94,11 +99,11 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 
 ### 导入与导出
 
-- **导出 HTML**：导出带主题样式的完整单文件文档，可选择将本地图片以 Base64 内嵌；文档标题优先读取 Front Matter 中的 `title`。
-- **导出 HTML 片段**：仅导出正文部分，便于嵌入其他页面。
+- **导出 HTML / HTML 片段**：导出带主题样式的完整单文件文档（或仅正文片段），可选择将本地图片以 Base64 内嵌，并仅在文档包含数学公式或 Mermaid 时按需注入 KaTeX / Mermaid 渲染脚本（文档不含公式/图表时零外部脚本依赖，公式亦可切换为源码直出）；文档标题优先读取 Front Matter 中的 `title`。
+- **导出 PDF… / 打印…**：调用本机 Microsoft Edge（`msedge.exe`）以无头模式直接生成印刷排版 PDF，或通过系统默认浏览器打开打印页面另存为 PDF；支持自动强制浅色打印配色、表格与代码块分页控制、数学公式与 Mermaid 矢量渲染。
 - **导入 HTML**：按 BOM → `<meta charset>` → UTF-8 → GBK 的顺序识别编码，优先提取 `<article>` / `<main>` 正文并转换为 Markdown，同时换算相对路径。
 - **复制为 HTML / 复制为 Markdown**：便于粘贴到邮件、富文本编辑器等场景。
-- 导入导出在后台异步执行，完成后显示提示条。
+- 导入、导出 PDF 与导出 HTML 均在后台异步执行，顶部浮层状态条实时展示进度并支持随时取消大文件/PDF 任务。
 
 ### 外观与个性化
 
@@ -130,13 +135,15 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 | 功能 | 快捷键 | 功能 | 快捷键 |
 |---|---|---|---|
 | 新建文档 | `Ctrl+N` | 新建标签页 | `Ctrl+T` |
-| 打开文件 | `Ctrl+O` | 打开文件夹 | `Ctrl+Shift+O` |
+| 打开文件 | `Ctrl+O` | 快速打开文件 | `Ctrl+P` |
+| 打开文件夹 | `Ctrl+Shift+O` | 命令面板 | `Ctrl+Shift+P` |
 | 保存 | `Ctrl+S` | 另存为 | `Ctrl+Shift+S` |
 | 关闭标签页 | `Ctrl+W` | 重新打开关闭的标签 | `Ctrl+Shift+T` |
 | 下一个 / 上一个标签页 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 退出 | `Ctrl+Q` |
 | 编辑 / 分屏 / 预览视图 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | 切换源代码模式 | `Ctrl+/` |
 | 查找 | `Ctrl+F` | 替换 | `Ctrl+H` |
-| 查找下一个 / 上一个 | `F3` / `Shift+F3` | 显示 / 隐藏侧边栏 | `Ctrl+B` |
+| 查找下一个 / 上一个 | `F3` / `Shift+F3` | 跳转到行 | `Ctrl+G` |
+| 显示 / 隐藏侧边栏 | `Ctrl+B` | 工作区全局搜索 | `Ctrl+Shift+F` |
 | 侧边栏：文件树 / 文章列表 / 大纲 | `Ctrl+Shift+1` / `2` / `3` | 切换日 / 夜主题 | `Ctrl+Shift+D` |
 | 粗体 / 斜体 | `Ctrl+Shift+B` / `Ctrl+I` | 删除线 / 高亮 | `Ctrl+Shift+X` / `Ctrl+Shift+H` |
 | 行内代码 / 代码块 | ``Ctrl+` `` / ``Ctrl+Shift+` `` | 插入链接 / 图片 | `Ctrl+L` / `Ctrl+Shift+I` |
@@ -147,7 +154,7 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 | 语法说明书 | `F1` | | |
 
 > [!NOTE]
-> 「欢迎主页」「导入 HTML」「导出 HTML」「导出 HTML 片段」「复制为 Markdown」「提升 / 降低标题级别」「插入表格…」「设为默认 Markdown 编辑器」以及「选择主题 01–05」默认未绑定快捷键，可按需自行设置。
+> 「欢迎主页」「导入 HTML」「导出 HTML」「导出 HTML 片段」「导出 PDF…」「打印…」「复制为 Markdown」「提升 / 降低标题级别」「插入表格…」「设为默认 Markdown 编辑器」以及「选择主题 01–05」默认未绑定快捷键，可按需自行设置，也可随时在命令面板（<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>）中搜索执行。
 
 ## 🛠️ 构建与测试
 
@@ -213,40 +220,49 @@ ThunderMD/
 ├── Cargo.toml
 ├── LICENSE                # MIT 开源许可证
 └── src/
-    ├── main.rs            # 程序入口、窗口初始化
-    ├── app.rs             # 顶层应用状态、布局与统一命令分发
-    ├── commands.rs        # 统一命令定义与默认快捷键
-    ├── keymap.rs          # 快捷键解析、格式化、冲突检测与匹配
-    ├── shortcuts_ui.rs    # 自定义快捷键窗口
-    ├── settings.rs        # 持久化设置
-    ├── theme.rs           # 主题内核与 5 套主题色板
-    ├── dialog.rs          # 通用弹窗外壳与主题化 UI 组件
-    ├── window_frame.rs    # 自绘无边框窗口框架
-    ├── fonts.rs           # 系统字体扫描与按需加载
-    ├── editor.rs          # 编辑器面板、自动补全
-    ├── format.rs          # Markdown 格式化与列表智能编辑纯函数
-    ├── highlight.rs       # 编辑区 Markdown 语法高亮与查找匹配叠加
-    ├── find.rs            # 查找与替换
-    ├── markdown.rs        # Markdown 解析与排版（pulldown-cmark → Doc）
-    ├── preview.rs         # 预览渲染
-    ├── textproc.rs        # 预览与导出共用的行内文本扫描器
-    ├── html_inline.rs     # 行内 HTML / CSS 样式解析、媒体链接识别
-    ├── media.rs           # 音视频卡片与时长读取
-    ├── export.rs          # Markdown → HTML 导出
-    ├── import.rs          # HTML → Markdown 导入
-    ├── convert.rs         # HTML ↔ Markdown 清理与转换
+    ├── main.rs            # 程序入口、窗口初始化、异常崩溃日志钩子
+    ├── app/               # 顶层应用状态与 UI 子模块（布局、命令分发、文件读写、弹窗、会话与性能基准）
+    ├── assets.rs          # 图片 / 音视频资源暂存、临时资源迁移与回滚、分类判断
+    ├── backup.rs          # 崩溃自动恢复草稿快照与会话写入
     ├── clipboard.rs       # 剪贴板读写与图片粘贴落盘
-    ├── jobs.rs            # 后台任务调度（导入 / 导出）
-    ├── document.rs        # 单文档状态与解析 / 统计缓存
-    ├── tabs.rs            # 多标签页栏
-    ├── stats.rs           # 字数统计
-    ├── winutil.rs         # Windows 平台工具（资源管理器定位、默认程序打开、回收站、窗口置前）
+    ├── code_highlight.rs  # 代码块语法高亮内核（覆盖多语言词法）
+    ├── commands.rs        # 统一命令定义、中英文别名与默认快捷键
+    ├── convert.rs         # HTML ↔ Markdown 清理与转换
+    ├── dialog.rs          # 通用弹窗外壳与主题化 UI 组件
+    ├── disk_watch.rs      # 已打开文档外部磁盘变更检测与覆盖冲突判断
+    ├── document.rs        # 单文档状态、脏状态对比与解析 / 统计缓存
+    ├── editor.rs          # 编辑器面板、光标行缓存、自动补全
+    ├── encoding.rs        # 多编码识别、BOM / <meta> 探测与换行符规范化
+    ├── export.rs          # Markdown → HTML 导出（含离线 KaTeX / Mermaid 支持）
     ├── file_assoc.rs      # Windows HKCU 文件关联（设为默认编辑器 / 取消关联 / 便携路径刷新）
-    ├── single_instance.rs # 单实例互斥量与命名管道 IPC（单窗口模式）
-    ├── welcome.rs         # 闪电启动台欢迎主页与最近文档面板
-    ├── manual.rs          # 语法说明书界面
+    ├── file_io.rs         # 原子写入文件与孤立临时文件清理
+    ├── find.rs            # 查找与替换
+    ├── fonts.rs           # 系统字体扫描与按需加载
+    ├── format.rs          # Markdown 格式化与列表智能编辑纯函数
+    ├── highlight.rs       # 编辑区 Markdown 语法高亮、行字节索引与查找匹配叠加
+    ├── html_inline.rs     # 行内 HTML / CSS 样式解析、媒体链接识别
+    ├── import.rs          # HTML → Markdown 导入
+    ├── jobs.rs            # 后台任务调度（大文件打开、导入、HTML / PDF 导出、图片编码）
+    ├── keymap.rs          # 快捷键解析、格式化、冲突检测与匹配
     ├── manual.md          # 语法说明书数据（编译时嵌入）
-    └── sidebar/           # 侧边栏：容器与文件监听、文件树、文章列表、大纲
+    ├── manual.rs          # 语法说明书界面
+    ├── markdown.rs        # Markdown 解析与排版（pulldown-cmark → Doc）
+    ├── media.rs           # 音视频卡片与时长读取
+    ├── palette.rs         # VS Code 式居中命令面板与快速打开文件弹窗
+    ├── pdf_export.rs      # Edge / Chrome 无头 PDF 导出与系统浏览器打印
+    ├── preview.rs         # 预览渲染（视口裁剪、块高缓存与折叠态同步）
+    ├── scroll_sync.rs     # 编辑区与预览区双向滚动同步及插值映射
+    ├── settings.rs        # 持久化设置
+    ├── shortcuts_ui.rs    # 自定义快捷键窗口
+    ├── sidebar/           # 侧边栏：容器与文件监听、文件树、文章列表、大纲、全局搜索
+    ├── single_instance.rs # 单实例互斥量与命名管道 IPC（单窗口模式）
+    ├── stats.rs           # 字数统计
+    ├── tabs.rs            # 多标签页栏
+    ├── textproc.rs        # 预览与导出共用的行内文本扫描器
+    ├── theme.rs           # 主题内核与 5 套主题色板
+    ├── welcome.rs         # 闪电启动台欢迎主页与最近文档面板
+    ├── window_frame.rs    # 自绘无边框窗口框架
+    └── winutil.rs         # Windows 平台工具（资源管理器定位、默认程序打开、回收站、窗口置前）
 ```
 
 > [!NOTE]

@@ -3,7 +3,7 @@
 use crate::{convert, markdown, winutil};
 use htmd::node::{Node, NodeType};
 use regex::Regex;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub struct ImportedDoc {
@@ -163,22 +163,7 @@ fn rebase_rel_url(url: &str, old_base: &Path, new_base: &Path) -> String {
 }
 
 fn relative_path(target: &Path, base: &Path) -> String {
-    let t_comps: Vec<Component<'_>> = target.components().collect();
-    let b_comps: Vec<Component<'_>> = base.components().collect();
-    let common = t_comps.iter().zip(&b_comps).take_while(|(a, b)| a == b).count();
-    if common == 0 {
-        return target.to_string_lossy().replace('\\', "/");
-    }
-    let mut parts: Vec<String> = Vec::new();
-    for c in &b_comps[common..] {
-        if matches!(c, Component::Normal(_)) {
-            parts.push("..".to_string());
-        }
-    }
-    for c in &t_comps[common..] {
-        parts.push(c.as_os_str().to_string_lossy().into_owned());
-    }
-    if parts.is_empty() { ".".into() } else { parts.join("/") }
+    crate::assets::relative_path_ci(target, base)
 }
 
 #[cfg(test)]
@@ -294,5 +279,11 @@ mod tests {
                 doc.markdown
             );
         }
+    }
+
+    #[test]
+    fn relative_path_handles_case_insensitive_windows_ancestors() {
+        let rel = relative_path(Path::new(r"c:\Site\Assets\hero.png"), Path::new(r"C:\site\posts"));
+        assert_eq!(rel, "../Assets/hero.png");
     }
 }

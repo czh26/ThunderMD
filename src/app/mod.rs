@@ -385,11 +385,71 @@ impl MdApp {
     }
 
     fn show_notice(&mut self, msg: impl Into<String>) {
+        self.jobs.last_exported = None;
         self.notice = Some((NoticeKind::Success, msg.into(), Instant::now() + Duration::from_secs(4)));
     }
 
     fn show_warn_notice(&mut self, msg: impl Into<String>) {
+        self.jobs.last_exported = None;
         self.notice = Some((NoticeKind::Warn, msg.into(), Instant::now() + Duration::from_secs(6)));
+    }
+
+    pub(super) fn process_polled_jobs(&mut self, ctx: &egui::Context) {
+        let had_exported = self.jobs.last_exported.is_some();
+        let polled = self.jobs.poll();
+        if !had_exported && self.jobs.last_exported.is_some() {
+            self.notice = None;
+        }
+        for imp in polled.imports {
+            self.push_or_activate_doc(Document::from_imported(imp.title, imp.markdown, imp.base_dir));
+        }
+        if !polled.saved_images.is_empty() {
+            for saved in polled.saved_images {
+                self.pending_image_saves
+                    .retain(|p| !crate::sidebar::files::paths_eq(p, &saved));
+                ctx.forget_image(&crate::preview::file_uri(&saved));
+            }
+            for d in &mut self.docs {
+                d.preview.invalidate_heights();
+            }
+            ctx.request_repaint();
+        }
+        for (failed_path, err) in polled.failed_image_saves {
+            self.pending_image_saves
+                .retain(|p| !crate::sidebar::files::paths_eq(p, &failed_path));
+            self.error = Some(format!("{err}\n文档中的图片引用已保留，请自行处理。"));
+        }
+        for loaded in polled.loaded_files {
+            match loaded.result {
+                Ok((decoded, disk_state)) => {
+                    let clean = winutil::clean_path(&loaded.path);
+                    let doc = Document::from_decoded_with_state(clean.clone(), decoded, disk_state);
+                    if loaded.silent {
+                        self.settings.ensure_recent_seeded(&clean);
+                    } else {
+                        self.settings.record_recent_file(&clean);
+                    }
+                    self.push_or_activate_doc(doc);
+                    self.apply_pending_search_jump_for(ctx, &clean);
+                }
+                Err(crate::jobs::FileLoadError::Io(msg)) => {
+                    self.clear_pending_search_jump_for(&loaded.path);
+                    if !loaded.silent {
+                        self.error = Some(msg);
+                    }
+                }
+                Err(crate::jobs::FileLoadError::UnrecognizedEncoding(p)) => {
+                    if !loaded.silent {
+                        self.queue_decode_fallback(p);
+                    } else {
+                        self.clear_pending_search_jump_for(&p);
+                    }
+                }
+            }
+        }
+        if let Some(e) = polled.error {
+            self.error = Some(e);
+        }
     }
 
     fn refresh_file_assoc_status(&mut self) {
@@ -517,61 +577,7 @@ impl eframe::App for MdApp {
             }
         }
 
-        let polled = self.jobs.poll();
-        for imp in polled.imports {
-            self.push_or_activate_doc(Document::from_imported(imp.title, imp.markdown, imp.base_dir));
-        }
-        if !polled.saved_images.is_empty() {
-            for saved in polled.saved_images {
-                self.pending_image_saves
-                    .retain(|p| !crate::sidebar::files::paths_eq(p, &saved));
-                ctx.forget_image(&crate::preview::file_uri(&saved));
-            }
-            for d in &mut self.docs {
-                d.preview.invalidate_heights();
-            }
-            ctx.request_repaint();
-        }
-        for (failed_path, err) in polled.failed_image_saves {
-            self.pending_image_saves
-                .retain(|p| !crate::sidebar::files::paths_eq(p, &failed_path));
-            self.error = Some(format!("{err}\n文档中的图片引用已保留，请自行处理。"));
-        }
-        for loaded in polled.loaded_files {
-            match loaded.result {
-                Ok((decoded, disk_state)) => {
-                    let clean = winutil::clean_path(&loaded.path);
-                    let doc = Document::from_decoded_with_state(clean.clone(), decoded, disk_state);
-                    if loaded.silent {
-                        self.settings.ensure_recent_seeded(&clean);
-                    } else {
-                        self.settings.record_recent_file(&clean);
-                    }
-                    self.push_or_activate_doc(doc);
-                    if let Some((jump_path, jump_range)) = self.pending_search_jump.take() {
-                        if crate::sidebar::files::paths_eq(&jump_path, &clean) {
-                            let idx = self.active;
-                            self.apply_search_jump(ctx, idx, jump_range);
-                        } else {
-                            self.pending_search_jump = Some((jump_path, jump_range));
-                        }
-                    }
-                }
-                Err(crate::jobs::FileLoadError::Io(msg)) => {
-                    if !loaded.silent {
-                        self.error = Some(msg);
-                    }
-                }
-                Err(crate::jobs::FileLoadError::UnrecognizedEncoding(p)) => {
-                    if !loaded.silent {
-                        self.queue_decode_fallback(p);
-                    }
-                }
-            }
-        }
-        if let Some(e) = polled.error {
-            self.error = Some(e);
-        }
+        self.process_polled_jobs(ctx);
         self.poll_disk_watch(ctx);
 
         let theme_before_input = self.settings.theme;
@@ -586,14 +592,14 @@ impl eframe::App for MdApp {
 
         let stats_opts = self.stats_opts();
         let preview_find_sync_range = if !self.doc().is_special() {
-            let sel_chars = editor::current_selection_chars(ctx, self.doc().uid, &self.doc().text);
             let doc = self.doc_mut();
             doc.hl.ensure_line_index(doc.version, &doc.text);
+            let sel_chars = editor::current_cursor_and_selection_chars_cached(ctx, doc).1;
             let updated_find = doc.find.open && doc.find.ensure_updated(ctx, &doc.text, doc.version, false);
             doc.stats
                 .ensure_full(ctx, &doc.text, doc.version, stats_opts, doc.last_edit_at);
             let sel_bytes = (sel_chars.start < sel_chars.end).then(|| {
-                editor::char_to_byte(&doc.text, sel_chars.start)..editor::char_to_byte(&doc.text, sel_chars.end)
+                doc.hl.char_to_byte_fast(&doc.text, sel_chars.start)..doc.hl.char_to_byte_fast(&doc.text, sel_chars.end)
             });
             doc.stats
                 .update_selection(&doc.text, doc.version, sel_bytes, stats_opts);
@@ -699,31 +705,32 @@ impl eframe::App for MdApp {
                 .map(|(d, _, _)| d.headings.clone())
                 .unwrap_or_default();
 
-            let dirty_docs: Vec<DirtyDocSnapshot> = if self.settings.sidebar_tab == SidebarTab::Search {
-                self.docs
-                    .iter()
-                    .filter(|d| !d.is_special() && d.dirty)
-                    .filter_map(|d| {
-                        d.path.as_ref().map(|p| DirtyDocSnapshot {
-                            path: winutil::clean_path(p),
-                            text: d.text.clone(),
+            let (act_opt, sb_w) = {
+                let docs_ref = &self.docs;
+                let collect_dirty_docs = || -> Vec<DirtyDocSnapshot> {
+                    docs_ref
+                        .iter()
+                        .filter(|d| !d.is_special() && d.dirty)
+                        .filter_map(|d| {
+                            d.path.as_ref().map(|p| DirtyDocSnapshot {
+                                path: winutil::clean_path(p),
+                                text: d.text.clone(),
+                            })
                         })
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+                        .collect()
+                };
 
-            let (act_opt, sb_w) = self.sidebar.show(
-                ui,
-                ctx,
-                &mut self.settings.sidebar_tab,
-                active_path.as_deref(),
-                doc_uid,
-                &headings,
-                top_byte,
-                &dirty_docs,
-            );
+                self.sidebar.show(
+                    ui,
+                    ctx,
+                    &mut self.settings.sidebar_tab,
+                    active_path.as_deref(),
+                    doc_uid,
+                    &headings,
+                    top_byte,
+                    collect_dirty_docs,
+                )
+            };
             self.sidebar_width = sb_w;
             if let Some(act) = act_opt {
                 match act {
@@ -745,7 +752,10 @@ impl eframe::App for MdApp {
                             self.active = idx;
                             self.pending_search_jump = None;
                             self.apply_search_jump(ctx, idx, byte_range);
-                        } else if self.jobs.is_loading_file(&clean) {
+                        } else if self.jobs.is_loading_file(&clean)
+                            || self.is_pending_large_file_confirm(&clean)
+                            || self.is_pending_decode_fallback(&clean)
+                        {
                             self.pending_search_jump = Some((clean, byte_range));
                         }
                     }

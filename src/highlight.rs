@@ -72,6 +72,8 @@ pub struct Highlighter {
     line_idx_version: Option<u64>,
     line_idx_fp: TextFingerprint,
     line_start_chars: Vec<usize>,
+    line_start_bytes: Vec<usize>,
+    total_chars: usize,
     trailing_ws: Vec<TrailingWsLine>,
 }
 
@@ -91,6 +93,8 @@ impl Default for Highlighter {
             line_idx_version: None,
             line_idx_fp: TextFingerprint::default(),
             line_start_chars: vec![0],
+            line_start_bytes: vec![0],
+            total_chars: 0,
             trailing_ws: Vec::new(),
         }
     }
@@ -185,20 +189,105 @@ impl Highlighter {
     /// 确保逻辑行起始字符索引与行尾硬换行空格缓存与当前文本同步（未变更时 O(1) 返回总行数）。
     pub fn ensure_line_index(&mut self, version: u64, text: &str) -> usize {
         let fp = TextFingerprint::of(text);
-        if self.line_idx_has_cached && self.line_idx_fp == fp && self.line_idx_version == Some(version) {
-            return self.line_start_chars.len().max(1);
+        if self.line_idx_has_cached && self.line_idx_fp == fp {
+            if self.line_idx_version == Some(version) {
+                return self.line_start_chars.len().max(1);
+            }
+            if self.line_idx_version.is_none() && self.cached_version == Some(version) {
+                self.line_idx_version = Some(version);
+                return self.line_start_chars.len().max(1);
+            }
         }
         self.rebuild_line_index(Some(version), fp, text);
         self.line_start_chars.len().max(1)
     }
 
     fn rebuild_line_index(&mut self, version: Option<u64>, fp: TextFingerprint, text: &str) {
-        let (starts, trailing) = compute_line_index(text);
+        let (starts, byte_starts, total_chars, trailing) = compute_line_index(text);
         self.line_start_chars = starts;
+        self.line_start_bytes = byte_starts;
+        self.total_chars = total_chars;
         self.trailing_ws = trailing;
         self.line_idx_version = version;
         self.line_idx_fp = fp;
         self.line_idx_has_cached = true;
+    }
+
+    /// 在 `TextEdit` 帧内直接修改文本并随后 `doc.bump_version()` 后，同步绑定新版本号以避免下一帧重复全量重建。
+    pub fn bind_bumped_version(&mut self, new_version: u64, text: &str) {
+        let fp = TextFingerprint::of(text);
+        if self.has_cached && self.cached_version.is_none() && self.cached_fp == fp && self.job.text.len() == text.len()
+        {
+            self.cached_version = Some(new_version);
+        }
+        if self.line_idx_has_cached && self.line_idx_version.is_none() && self.line_idx_fp == fp {
+            self.line_idx_version = Some(new_version);
+        }
+    }
+
+    pub fn is_line_index_synced(&self, version: u64, byte_len: usize) -> bool {
+        self.line_idx_has_cached && self.line_idx_version == Some(version) && self.line_idx_fp.len == byte_len
+    }
+
+    pub fn total_chars(&self) -> usize {
+        self.total_chars
+    }
+
+    /// 利用行起始索引将字符偏移以 O(log L + 行列长) 转换为 UTF-8 字节偏移。
+    pub fn char_to_byte_fast(&self, text: &str, char_idx: usize) -> usize {
+        if char_idx == 0 {
+            return 0;
+        }
+        if !self.line_idx_has_cached
+            || self.line_idx_fp.len != text.len()
+            || self.line_start_chars.len() != self.line_start_bytes.len()
+            || self.line_start_chars.is_empty()
+        {
+            return crate::editor::char_to_byte(text, char_idx);
+        }
+        if char_idx >= self.total_chars {
+            return text.len();
+        }
+        let line_idx = self
+            .line_start_chars
+            .partition_point(|&s| s <= char_idx)
+            .saturating_sub(1);
+        let base_char = self.line_start_chars[line_idx];
+        let base_byte = self.line_start_bytes[line_idx];
+        if base_byte > text.len() || !text.is_char_boundary(base_byte) {
+            return crate::editor::char_to_byte(text, char_idx);
+        }
+        let rel_char = char_idx - base_char;
+        text[base_byte..]
+            .char_indices()
+            .nth(rel_char)
+            .map(|(b, _)| base_byte + b)
+            .unwrap_or(text.len())
+    }
+
+    /// 利用行起始索引将 UTF-8 字节偏移以 O(log L + 行列长) 转换为字符索引。
+    pub fn byte_to_char_fast(&self, text: &str, byte_idx: usize) -> usize {
+        let mut b = byte_idx.min(text.len());
+        while b > 0 && !text.is_char_boundary(b) {
+            b -= 1;
+        }
+        if b == 0 {
+            return 0;
+        }
+        if !self.line_idx_has_cached
+            || self.line_idx_fp.len != text.len()
+            || self.line_start_chars.len() != self.line_start_bytes.len()
+            || self.line_start_bytes.is_empty()
+        {
+            return text[..b].chars().count();
+        }
+        let line_idx = self.line_start_bytes.partition_point(|&sb| sb <= b).saturating_sub(1);
+        let base_char = self.line_start_chars[line_idx];
+        let base_byte = self.line_start_bytes[line_idx];
+        if base_byte > b || !text.is_char_boundary(base_byte) {
+            return text[..b].chars().count();
+        }
+        base_char + text[base_byte..b].chars().count()
     }
 
     pub fn line_count(&self) -> usize {
@@ -243,7 +332,7 @@ impl Highlighter {
             overlay_key,
             wrap_width_bits: wrap_width.to_bits(),
             ppp_bits: ui.ctx().pixels_per_point().to_bits(),
-            font_gen: crate::fonts::font_generation(),
+            font_gen: crate::fonts::font_generation_for(ui.ctx()),
         };
         if let Some((cached_key, galley, _)) = &self.galley_cache
             && *cached_key == key
@@ -281,16 +370,24 @@ fn build_row_meta(galley: &Galley) -> Vec<RowLineInfo> {
     meta
 }
 
-fn scan_lines_with_trailing_spaces(text: &str, mut on_line: impl FnMut(usize, usize, usize, usize, usize)) {
+fn scan_lines_with_trailing_spaces(
+    text: &str,
+    mut on_line: impl FnMut(usize, usize, usize, usize, usize, usize),
+) -> usize {
     let mut fence: Option<(char, usize)> = None;
     let mut byte_pos = 0usize;
     let mut char_pos = 0usize;
+    let mut total_chars = 0usize;
 
     for (line_idx, raw_line) in text.split('\n').enumerate() {
         let no_eol = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         let trimmed = no_eol.trim_start();
+        let leading_spaces = no_eol.len() - trimmed.len();
         let mut is_fence_line = false;
-        if let Some(first @ ('`' | '~')) = trimmed.chars().next() {
+        if leading_spaces <= 3
+            && !no_eol.starts_with('\t')
+            && let Some(first @ ('`' | '~')) = trimmed.chars().next()
+        {
             let count = trimmed.chars().take_while(|&c| c == first).count();
             if count >= 3 {
                 match fence {
@@ -318,6 +415,7 @@ fn scan_lines_with_trailing_spaces(text: &str, mut on_line: impl FnMut(usize, us
         };
         on_line(
             line_idx + 1,
+            byte_pos,
             byte_pos + no_eol.len(),
             char_pos,
             char_pos + line_chars,
@@ -328,36 +426,44 @@ fn scan_lines_with_trailing_spaces(text: &str, mut on_line: impl FnMut(usize, us
         } else {
             line_chars + 1
         };
+        total_chars = char_pos + raw_chars;
         byte_pos += raw_line.len() + 1;
-        char_pos += raw_chars + 1;
+        char_pos = total_chars + 1;
     }
+    total_chars
 }
 
-fn compute_line_index(text: &str) -> (Vec<usize>, Vec<TrailingWsLine>) {
+fn compute_line_index(text: &str) -> (Vec<usize>, Vec<usize>, usize, Vec<TrailingWsLine>) {
     let mut line_starts = Vec::new();
+    let mut line_start_bytes = Vec::new();
     let mut trailing = Vec::new();
-    scan_lines_with_trailing_spaces(text, |line_1based, _end_byte, start_char, end_char, trailing_spaces| {
-        line_starts.push(start_char);
-        if trailing_spaces >= 2 {
-            trailing.push(TrailingWsLine {
-                line_1based,
-                char_range: (end_char - trailing_spaces)..end_char,
-            });
-        }
-    });
+    let total_chars = scan_lines_with_trailing_spaces(
+        text,
+        |line_1based, start_byte, _end_byte, start_char, end_char, trailing_spaces| {
+            line_starts.push(start_char);
+            line_start_bytes.push(start_byte);
+            if trailing_spaces >= 2 {
+                trailing.push(TrailingWsLine {
+                    line_1based,
+                    char_range: (end_char - trailing_spaces)..end_char,
+                });
+            }
+        },
+    );
     if line_starts.is_empty() {
         line_starts.push(0);
+        line_start_bytes.push(0);
     }
-    (line_starts, trailing)
+    (line_starts, line_start_bytes, total_chars, trailing)
 }
 
 /// 识别文本中符合 Markdown 硬换行条件（行尾 2 个及以上连续 `' '`、且不在围栏代码块内）的字节范围。
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn find_trailing_hard_break_spaces(text: &str) -> Vec<Range<usize>> {
     let mut ranges = Vec::new();
     scan_lines_with_trailing_spaces(
         text,
-        |_line_1based, end_byte, _start_char, _end_char, trailing_spaces| {
+        |_line_1based, _start_byte, end_byte, _start_char, _end_char, trailing_spaces| {
             if trailing_spaces >= 2 {
                 ranges.push((end_byte - trailing_spaces)..end_byte);
             }
@@ -1119,5 +1225,47 @@ after  ";
             assert!(last.is_first);
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn line_index_fast_conversions_match_scalar_across_utf8_and_crlf() {
+        let text = "Hello\r\n你好世界🦀\r\n\n结尾行";
+        let mut hl = Highlighter::default();
+        hl.ensure_line_index(1, text);
+        assert!(hl.is_line_index_synced(1, text.len()));
+        assert_eq!(hl.total_chars(), text.chars().count());
+
+        let total_c = text.chars().count();
+        for c in 0..=total_c {
+            let expected_b = crate::editor::char_to_byte(text, c);
+            assert_eq!(hl.char_to_byte_fast(text, c), expected_b, "char={c}");
+        }
+        for b in 0..=text.len() {
+            let expected_c = crate::editor::byte_to_char(text, b);
+            assert_eq!(hl.byte_to_char_fast(text, b), expected_c, "byte={b}");
+        }
+
+        // 模拟 TextEdit 帧内改字后 doc.bump_version() -> bind_bumped_version(2, updated)
+        let updated = "Hello!\r\n你好世界🦀\r\n新增一行";
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = hl.layout_galley(
+                ui,
+                1,
+                updated,
+                ThemeId::ZenHorizon,
+                &FontId::monospace(14.0),
+                400.0,
+                None,
+                true,
+            );
+        });
+        out.textures_delta.clear();
+        assert!(!hl.is_line_index_synced(1, updated.len()));
+
+        hl.bind_bumped_version(2, updated);
+        assert!(hl.is_line_index_synced(2, updated.len()));
+        assert_eq!(hl.total_chars(), updated.chars().count());
     }
 }

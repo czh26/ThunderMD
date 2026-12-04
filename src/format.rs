@@ -1,6 +1,8 @@
 //! Markdown 格式化命令（包裹、标题、引用、列表、链接/图片、表格）与列表智能编辑（Enter/Tab）纯函数逻辑。
 
-use crate::editor::{TextPatch, byte_to_char, char_to_byte, is_in_fenced_code};
+use crate::editor::{
+    TextPatch, byte_to_char, char_to_byte, fence_state_before_line, is_in_fenced_code, step_fence_line,
+};
 use std::ops::Range;
 
 fn clamped_sel(text: &str, sel_chars: Range<usize>) -> Range<usize> {
@@ -201,7 +203,7 @@ pub fn toggle_wrap(text: &str, sel_chars: Range<usize>, marker: &str) -> Option<
     let sel = clamped_sel(text, sel_chars);
     let b0 = char_to_byte(text, sel.start);
     let b1 = char_to_byte(text, sel.end);
-    if is_in_fenced_code(text, b0) {
+    if range_touches_fenced_code(text, b0, b1) {
         return None;
     }
 
@@ -302,7 +304,7 @@ fn insert_link_or_image(
     let sel = clamped_sel(text, sel_chars);
     let b0 = char_to_byte(text, sel.start);
     let b1 = char_to_byte(text, sel.end);
-    if is_in_fenced_code(text, b0) {
+    if range_touches_fenced_code(text, b0, b1) {
         return None;
     }
 
@@ -367,7 +369,7 @@ pub fn insert_table_patch(text: &str, sel_chars: Range<usize>, rows: usize, cols
     let sel = clamped_sel(text, sel_chars);
     let b0 = char_to_byte(text, sel.start);
     let b1 = char_to_byte(text, sel.end);
-    if is_in_fenced_code(text, b0) {
+    if range_touches_fenced_code(text, b0, b1) {
         return None;
     }
 
@@ -522,6 +524,52 @@ fn parse_list_prefix(line: &str) -> Option<ListPrefix> {
 }
 
 /// 对选中覆盖的行逐行应用变换，并根据每行的列变化精确映射光标/选区。
+fn range_touches_fenced_code(text: &str, b0: usize, b1: usize) -> bool {
+    if b0 >= b1 {
+        return is_in_fenced_code(text, b0);
+    }
+    let mut fence: Option<(char, usize)> = None;
+    let mut pos = 0usize;
+    for raw in text.split('\n') {
+        let line_end = pos + raw.len();
+        let (next_fence, in_fence) = step_fence_line(fence, raw);
+        fence = next_fence;
+        if line_end >= b0
+            && pos <= b1
+            && in_fence
+            && ((pos < b1 && line_end > b0) || (raw.is_empty() && pos >= b0 && pos < b1))
+        {
+            return true;
+        }
+        if line_end >= b1 {
+            break;
+        }
+        pos = line_end + 1;
+    }
+    false
+}
+
+fn block_fence_mask(text: &str, block_start: usize, lines: &[&str]) -> Vec<bool> {
+    let mut fence = fence_state_before_line(text, block_start);
+    let mut mask = Vec::with_capacity(lines.len());
+    for &line in lines {
+        let (next_fence, in_fence) = step_fence_line(fence, line);
+        fence = next_fence;
+        mask.push(in_fence);
+    }
+    mask
+}
+
+fn filter_non_fenced_lines<'a>(text: &str, block_start: usize, lines: &[&'a str], multi: bool) -> Vec<&'a str> {
+    let mask = block_fence_mask(text, block_start, lines);
+    lines
+        .iter()
+        .enumerate()
+        .filter(|&(idx, l)| !mask[idx] && (!multi || !l.trim().is_empty()))
+        .map(|(_, &l)| l)
+        .collect()
+}
+
 fn transform_lines(
     text: &str,
     sel_chars: Range<usize>,
@@ -536,6 +584,7 @@ fn transform_lines(
     let block = &text[block_start..block_end];
     let lines: Vec<&str> = block.split('\n').collect();
     let line_count = lines.len();
+    let fence_mask = block_fence_mask(text, block_start, &lines);
 
     let mut out = String::with_capacity(block.len() + line_count * 4);
     let mut changed = false;
@@ -552,7 +601,11 @@ fn transform_lines(
         }
         let line_start_abs = cur_line_byte;
         let line_end_abs = line_start_abs + line.len();
-        let (new_line, old_prefix_chars, new_prefix_chars) = per_line(idx, line, line_count);
+        let (new_line, old_prefix_chars, new_prefix_chars) = if fence_mask[idx] {
+            (line.to_string(), 0, 0)
+        } else {
+            per_line(idx, line, line_count)
+        };
         if new_line != line {
             changed = true;
         }
@@ -621,11 +674,7 @@ pub fn toggle_heading(text: &str, sel_chars: Range<usize>, level: u8) -> Option<
     let block = &text[block_start..block_end];
     let lines: Vec<&str> = block.split('\n').collect();
     let multi = lines.len() > 1;
-    let target_lines: Vec<&str> = lines
-        .iter()
-        .copied()
-        .filter(|l| !multi || !l.trim().is_empty())
-        .collect();
+    let target_lines = filter_non_fenced_lines(text, block_start, &lines, multi);
     if target_lines.is_empty() {
         return None;
     }
@@ -730,11 +779,7 @@ pub fn toggle_blockquote(text: &str, sel_chars: Range<usize>) -> Option<TextPatc
     let block = &text[block_start..block_end];
     let lines: Vec<&str> = block.split('\n').collect();
     let multi = lines.len() > 1;
-    let target_lines: Vec<&str> = lines
-        .iter()
-        .copied()
-        .filter(|l| !multi || !l.trim().is_empty())
-        .collect();
+    let target_lines = filter_non_fenced_lines(text, block_start, &lines, multi);
     let all_quoted = !target_lines.is_empty() && target_lines.iter().all(|l| parse_blockquote_prefix(l).is_some());
 
     transform_lines(text, sel_chars, |_, line, _| {
@@ -772,11 +817,7 @@ fn toggle_list_kind(text: &str, sel_chars: Range<usize>, target: TargetList) -> 
     let block = &text[block_start..block_end];
     let lines: Vec<&str> = block.split('\n').collect();
     let multi = lines.len() > 1;
-    let target_lines: Vec<&str> = lines
-        .iter()
-        .copied()
-        .filter(|l| !multi || !l.trim().is_empty())
-        .collect();
+    let target_lines = filter_non_fenced_lines(text, block_start, &lines, multi);
     if target_lines.is_empty() {
         return None;
     }
@@ -1237,5 +1278,36 @@ mod tests {
             apply_marked(patch, &raw),
             "正文\n| |列 1| | 列 2 | 列 3 |\n|---|---|---|\n|  |  |  |\n|  |  |  |"
         );
+    }
+
+    #[test]
+    fn formatting_and_selection_skip_fenced_blocks_and_crossings() {
+        // 1. 跨入或跨越围栏代码块的选区不应触发行内包裹 / 链接插入
+        let doc = "前文\n```rust\nlet x = 1;\n```\n后文";
+        let total = doc.chars().count();
+        assert!(toggle_wrap(doc, 0..total, "**").is_none());
+        assert!(insert_link_patch(doc, 0..total, None).is_none());
+        let into_code = byte_to_char(doc, doc.find("let").unwrap());
+        assert!(toggle_wrap(doc, 0..into_code, "**").is_none());
+
+        // 2. 多行选区跨越围栏代码块时，仅格式化外部段落，围栏内 `# 注释` / `> 引用` 不污染判断也不被改动
+        let mixed = "第一段\n```bash\n# 代码注释\n```\n第二段";
+        let end_c = mixed.chars().count();
+        let h1 = toggle_heading(mixed, 0..end_c, 1).unwrap();
+        let mut s = mixed.to_string();
+        h1.apply(&mut s);
+        assert_eq!(s, "# 第一段\n```bash\n# 代码注释\n```\n# 第二段");
+
+        // 再次调用应整体取消外层 H1，仍不触碰围栏内 `# 代码注释`
+        let end_c2 = s.chars().count();
+        let un_h1 = toggle_heading(&s, 0..end_c2, 1).unwrap();
+        un_h1.apply(&mut s);
+        assert_eq!(s, mixed);
+
+        // 引用切换同理忽略代码块内的 `> quoted`
+        let bq = toggle_blockquote(mixed, 0..end_c).unwrap();
+        let mut s_bq = mixed.to_string();
+        bq.apply(&mut s_bq);
+        assert_eq!(s_bq, "> 第一段\n```bash\n# 代码注释\n```\n> 第二段");
     }
 }

@@ -262,8 +262,12 @@ impl JobHub {
         }
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.running_html > 0 || self.running_pdf > 0 || !self.loading_files.is_empty()
+    }
+
     pub fn has_banner(&self) -> bool {
-        self.running_html > 0 || self.running_pdf > 0 || !self.loading_files.is_empty() || self.last_exported.is_some()
+        self.is_busy() || self.last_exported.is_some()
     }
 
     pub fn floating_banner_ui(&mut self, ctx: &egui::Context) {
@@ -282,27 +286,32 @@ impl JobHub {
                     .corner_radius(8)
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
+                        if let Some(path) = self.loading_files.first() {
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(format!("正在读取文件：{name}…"));
+                            });
+                            return;
+                        }
+                        if self.running_pdf > 0 {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("正在后台导出 PDF…");
+                            });
+                            return;
+                        }
+                        if self.running_html > 0 {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("正在后台处理 HTML 任务…");
+                            });
+                            return;
+                        }
                         let Some(exported) = self.last_exported.clone() else {
-                            if let Some(path) = self.loading_files.first() {
-                                let name = path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| path.display().to_string());
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(format!("正在读取文件：{name}…"));
-                                });
-                            } else if self.running_pdf > 0 {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label("正在后台导出 PDF…");
-                                });
-                            } else if self.running_html > 0 {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label("正在后台处理 HTML 任务…");
-                                });
-                            }
                             return;
                         };
 
@@ -500,5 +509,64 @@ mod tests {
         assert_eq!(err.as_deref(), Some("模拟超时"));
         assert_eq!(hub.running_pdf, 0);
         assert!(!hub.has_banner());
+    }
+
+    #[test]
+    fn is_busy_and_banner_prioritize_active_jobs_over_last_exported() {
+        let mut hub = JobHub::default();
+        assert!(!hub.is_busy());
+
+        hub.last_exported = Some(LastExport {
+            kind: ExportKind::Html,
+            path: PathBuf::from(r"C:\notes\out.html"),
+            warning: None,
+        });
+        assert!(hub.has_banner());
+        assert!(!hub.is_busy());
+
+        // 存在大文件加载任务时，is_busy 必须为 true，且浮层应优先展示加载进度而非旧导出结果
+        hub.loading_files.push(PathBuf::from(r"C:\notes\huge.md"));
+        assert!(hub.is_busy());
+
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, crate::theme::ThemeId::ZenHorizon);
+        let mut texts = Vec::new();
+        fn collect(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|x| collect(x, out)),
+                _ => {}
+            }
+        }
+        // egui::Area::anchor 首帧测量尺寸，第二帧正式绘制到目标区域
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        egui::vec2(800.0, 600.0),
+                    )),
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| {
+                    hub.floating_banner_ui(ui.ctx());
+                },
+            );
+            out.textures_delta.clear();
+            texts.clear();
+            for clipped in &out.shapes {
+                collect(&clipped.shape, &mut texts);
+            }
+        }
+        assert!(
+            texts.iter().any(|t| t.contains("正在读取文件：huge.md")),
+            "active file loading banner should take precedence over last_exported: {texts:?}"
+        );
+
+        hub.loading_files.clear();
+        hub.running_pdf = 1;
+        assert!(hub.is_busy());
     }
 }

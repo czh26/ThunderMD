@@ -602,6 +602,24 @@ mode: block
 | `x \| y` | 代码中的竖线 |
 ~~~~
 
+## HTML 混合表格
+id: table-html-mixed
+keywords: HTML 表格, 原生表格, table, th, td, tbody, thead
+tags: HTML 写法
+mode: block
+直接在 Markdown 中使用原生 `<table>`、`<thead>`、`<tbody>`、`<tr>`、`<th>`、`<td>` 标签排版多列对比表。
+~~~~markdown
+<table>
+  <thead>
+    <tr><th>模块</th><th>渲染方式</th><th>导出表现</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>原生表头</td><td>GFM 等宽排版</td><td>自适应列宽样式</td></tr>
+    <tr><td>内嵌内容</td><td>自动提取文本</td><td>完整保留表格结构</td></tr>
+  </tbody>
+</table>
+~~~~
+
 # 脚注与目录
 
 ## 数字脚注
@@ -848,6 +866,50 @@ mode: block
 <!-- 这是一条隐藏注释，预览区不可见 -->
 
 注释下方的正文继续正常显示。
+~~~~
+
+# 公式与图表
+
+## 行内数学公式
+id: math-inline
+keywords: 数学公式, 行内公式, 公式, latex, katex, math, inline
+tags: ThunderMD 扩展语法（可在设置中关闭）
+setting: math
+mode: inline
+note: 左/右 `$` 与公式内容紧贴，避免与纯价格 `$100` 混淆；导出 HTML / PDF 时自动使用 KaTeX 排版。
+用一对美元符号 `$公式$` 在正文中嵌入行内数学表达式（如变量、角标或简短等式）。
+~~~~markdown
+质能方程 $E = mc^2$ 与求和式 $\sum_{i=1}^{n} i = \frac{n(n+1)}{2}$。
+~~~~
+
+## 块级数学公式
+id: math-display
+keywords: 块级公式, 多行公式, 数学公式, latex, katex, math, display
+tags: ThunderMD 扩展语法（可在设置中关闭）
+setting: math
+mode: block
+note: 块级公式前后建议独立成段；内置预览按清晰等宽卡片展示，导出 HTML / PDF 时按需注入 KaTeX 样式与脚本渲染为印刷级公式（也可在设置中切为源码直出）。
+使用双美元符号 `$$ ... $$` 独占一段显示居中的公式块。
+~~~~markdown
+$$
+f(x) = \int_{-\infty}^{+\infty} \hat{f}(\xi)\,e^{2 \pi i \xi x}\,d\xi
+$$
+~~~~
+
+## Mermaid 图表
+id: mermaid-diagram
+keywords: mermaid, 流程图, 时序图, 甘特图, 图表, flowchart, diagram
+tags: GFM 常见扩展
+mode: block
+note: 编辑预览区以可折叠 Mermaid 代码卡片显示；导出 HTML 或 PDF 时会按需引入 Mermaid 渲染脚本将其绘制为矢量图形。
+使用 ```` ```mermaid ```` 围栏代码块编写流程图、时序图等文本图表。
+~~~~markdown
+```mermaid
+flowchart LR
+    A[编写 Markdown] --> B{预览模式}
+    B -->|实时预览| C[本地排版卡片]
+    B -->|导出 HTML / PDF| D[Mermaid 矢量图]
+```
 ~~~~
 
 # 音视频

@@ -136,10 +136,10 @@ fn read_article_head(path: &Path, root: &Path, modified: SystemTime) -> Option<A
     file.take(MAX_READ_BYTES).read_to_end(&mut buf).ok()?;
     let raw = crate::encoding::decode_text_preview(&buf);
     let (title, summary) = extract_title_and_summary(&raw, path);
-    let rel_path = path
-        .strip_prefix(root)
+    let rel_path = super::files::strip_path_prefix_ci(path, root)
+        .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| path.display().to_string());
+        .unwrap_or_else(|| path.display().to_string());
     Some(ArticleItem {
         path: path.to_path_buf(),
         rel_path,
