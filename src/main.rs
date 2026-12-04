@@ -224,7 +224,7 @@ mod tests {
     use super::load_app_icon;
 
     #[test]
-    fn embedded_png_icon_is_256x256_yellow_bolt_with_exact_symmetry() {
+    fn embedded_png_icon_is_256x256_frosted_doc_with_yellow_bolt() {
         let icon = load_app_icon();
         assert_eq!(icon.width, 256);
         assert_eq!(icon.height, 256);
@@ -236,17 +236,27 @@ mod tests {
         };
 
         assert_eq!(pixel(0, 0), [0, 0, 0, 0]);
-        assert_eq!(pixel(128, 128), [250, 204, 21, 255]);
+        assert_eq!(pixel(255, 0), [0, 0, 0, 0]);
+        assert_eq!(pixel(0, 255), [0, 0, 0, 0]);
+        assert_eq!(pixel(255, 255), [0, 0, 0, 0]);
+        assert_eq!(pixel(215, 22), [0, 0, 0, 0]);
 
-        for y in 0..256 {
-            for x in 0..256 {
-                assert_eq!(
-                    pixel(x, y),
-                    pixel(255 - x, 255 - y),
-                    "180-degree rotational symmetry mismatch at ({x}, {y})"
-                );
-            }
-        }
+        let paper = pixel(80, 140);
+        assert!(
+            paper[3] > 180 && paper[3] < 255,
+            "paper should be frosted translucent: {paper:?}"
+        );
+        assert!(
+            paper[0] > 210 && paper[1] > 205 && paper[2] > 190,
+            "paper should be warm ivory: {paper:?}"
+        );
+
+        let bolt = pixel(128, 138);
+        assert_eq!(bolt[3], 255, "bolt center should be opaque: {bolt:?}");
+        assert!(
+            bolt[0] >= 240 && bolt[1] >= 180 && bolt[2] <= 60,
+            "bolt center should be warm yellow: {bolt:?}"
+        );
     }
 
     #[test]
