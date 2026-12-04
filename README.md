@@ -26,7 +26,7 @@ ThunderMD 是一款面向 Windows 的原生桌面 Markdown 编辑器，使用 Ru
 
 - **运行环境**：Windows 10 / Windows 11（64 位 `x86_64`）
 - **免安装零依赖**：程序已静态链接 MSVC / VC++ 运行库，无需安装 Visual C++ Redistributable 或任何额外组件
-- **完整性校验（可选）**：Release 附件中同时提供同名 `.zip.sha256` 校验文件，可在 PowerShell 中运行 `Get-FileHash .\ThunderMD-v0.1.0-windows-x86_64.zip -Algorithm SHA256` 核对
+- **完整性校验（可选）**：Release 附件中同时提供同名 `.zip.sha256` 校验文件，可在 PowerShell 中运行 `Get-FileHash .\ThunderMD-v0.2.0-windows-x86_64.zip -Algorithm SHA256` 核对
 
 > [!NOTE]
 > **Windows SmartScreen 首次运行提示**：由于个人开源项目暂未附加商业代码签名证书，首次运行 `ThunderMd.exe` 时若遇系统弹出「Windows 已保护你的电脑」拦截提示，请点击 **「更多信息」** → **「仍要运行」** 即可正常启动。
