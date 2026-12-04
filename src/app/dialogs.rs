@@ -486,9 +486,11 @@ impl MdApp {
             .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
+            .max_width(460.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.label(msg);
+                ui.add_space(6.0);
                 if ui.button("确定").clicked() {
                     self.error = None;
                 }

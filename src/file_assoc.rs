@@ -5,12 +5,17 @@
 
 use crate::winutil;
 use std::path::PathBuf;
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE};
+use windows_sys::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TokenIntegrityLevel,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WRITE, REG_NONE, REG_SAM_FLAGS, REG_SZ,
     REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW,
 };
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 
 pub const PROG_ID: &str = "ThunderMD.Markdown";
@@ -22,7 +27,10 @@ const APP_EXE_KEY: &str = r"Software\Classes\Applications\ThunderMd.exe";
 const VENDOR_KEY: &str = r"Software\ThunderMD";
 const CAPABILITIES_SUBKEY: &str = r"Software\ThunderMD\Capabilities";
 const REGISTERED_APPS_KEY: &str = r"Software\RegisteredApplications";
+const MD_USER_CHOICE_LATEST_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoiceLatest\ProgId";
 const MD_USER_CHOICE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice";
+const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
 
 /// 当前文件关联状态（只读检测，用于 UI 展示）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +65,90 @@ impl Drop for RegKey {
     }
 }
 
+/// 查询当前进程的 Windows 完整性级别 RID（如 Low=0x1000、Medium=0x2000、High=0x3000）。
+fn current_process_integrity_rid() -> Option<u32> {
+    struct TokenGuard(HANDLE);
+    impl Drop for TokenGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) == 0 || token.is_null() {
+            return None;
+        }
+        let _guard = TokenGuard(token);
+
+        let mut needed: u32 = 0;
+        GetTokenInformation(token, TokenIntegrityLevel, std::ptr::null_mut(), 0, &raw mut needed);
+        if (needed as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
+            return None;
+        }
+
+        let words = (needed as usize).div_ceil(std::mem::size_of::<u64>());
+        let mut buf = vec![0u64; words];
+        let buf_bytes = (buf.len() * std::mem::size_of::<u64>()) as u32;
+        let mut ret_len: u32 = 0;
+        if GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buf.as_mut_ptr().cast(),
+            buf_bytes,
+            &raw mut ret_len,
+        ) == 0
+            || (ret_len as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>()
+        {
+            return None;
+        }
+
+        let label = &*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let sid = label.Label.Sid;
+        if sid.is_null() {
+            return None;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() {
+            return None;
+        }
+        let count = u32::from(*count_ptr);
+        if count == 0 {
+            return None;
+        }
+        let rid_ptr = GetSidSubAuthority(sid, count - 1);
+        if rid_ptr.is_null() {
+            return None;
+        }
+        Some(*rid_ptr)
+    }
+}
+
+fn is_low_integrity_rid(rid: Option<u32>) -> bool {
+    rid.is_some_and(|r| r < SECURITY_MANDATORY_MEDIUM_RID)
+}
+
+fn format_reg_error_with_rid(base: String, rc: u32, integrity_rid: Option<u32>) -> String {
+    if rc != ERROR_ACCESS_DENIED {
+        return base;
+    }
+    if is_low_integrity_rid(integrity_rid) {
+        format!(
+            "{base}\n\n原因：当前进程处于 Windows「低完整性（Low Integrity）」受限模式，系统禁止写入 HKCU 注册表。\n\
+             常见于从被沙箱标记过的目录（如 CodexSandbox）直接运行 exe。\n\
+             解决：将 ThunderMd.exe 复制到普通目录运行，或执行 icacls \"<路径>\" /setintegritylevel Medium 后重启。"
+        )
+    } else {
+        format!("{base}\n\n提示：系统返回“拒绝访问”，可能是安全软件拦截了注册表写入，或当前账户缺少写权限。")
+    }
+}
+
+fn format_reg_error(base: String, rc: u32) -> String {
+    format_reg_error_with_rid(base, rc, current_process_integrity_rid())
+}
+
 fn reg_create_key(subkey: &str) -> Result<RegKey, String> {
     let subkey_w = winutil::to_wide_nul(subkey);
     let mut handle: HKEY = std::ptr::null_mut();
@@ -76,7 +168,10 @@ fn reg_create_key(subkey: &str) -> Result<RegKey, String> {
     if rc == ERROR_SUCCESS {
         Ok(RegKey(handle))
     } else {
-        Err(format!("创建注册表项失败（HKCU\\{subkey}，错误码 {rc}）"))
+        Err(format_reg_error(
+            format!("创建注册表项失败（HKCU\\{subkey}，错误码 {rc}）"),
+            rc,
+        ))
     }
 }
 
@@ -89,7 +184,10 @@ fn reg_open_key(subkey: &str, access: REG_SAM_FLAGS) -> Result<Option<RegKey>, S
     } else if rc == ERROR_FILE_NOT_FOUND {
         Ok(None)
     } else {
-        Err(format!("打开注册表项失败（HKCU\\{subkey}，错误码 {rc}）"))
+        Err(format_reg_error(
+            format!("打开注册表项失败（HKCU\\{subkey}，错误码 {rc}）"),
+            rc,
+        ))
     }
 }
 
@@ -102,7 +200,7 @@ fn reg_set_sz(key: &RegKey, name: Option<&str>, val: &str) -> Result<(), String>
     if rc == ERROR_SUCCESS {
         Ok(())
     } else {
-        Err(format!("写入注册表字符串值失败（错误码 {rc}）"))
+        Err(format_reg_error(format!("写入注册表字符串值失败（错误码 {rc}）"), rc))
     }
 }
 
@@ -112,7 +210,10 @@ fn reg_set_none(key: &RegKey, name: &str) -> Result<(), String> {
     if rc == ERROR_SUCCESS {
         Ok(())
     } else {
-        Err(format!("写入注册表空值失败（{name}，错误码 {rc}）"))
+        Err(format_reg_error(
+            format!("写入注册表空值失败（{name}，错误码 {rc}）"),
+            rc,
+        ))
     }
 }
 
@@ -163,7 +264,10 @@ fn reg_delete_tree_if_exists(subkey: &str) -> Result<(), String> {
     if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND {
         Ok(())
     } else {
-        Err(format!("删除注册表树失败（HKCU\\{subkey}，错误码 {rc}）"))
+        Err(format_reg_error(
+            format!("删除注册表树失败（HKCU\\{subkey}，错误码 {rc}）"),
+            rc,
+        ))
     }
 }
 
@@ -177,7 +281,10 @@ fn reg_delete_value_if_exists(subkey: &str, name: Option<&str>) -> Result<(), St
     if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND {
         Ok(())
     } else {
-        Err(format!("删除注册表值失败（HKCU\\{subkey}，错误码 {rc}）"))
+        Err(format_reg_error(
+            format!("删除注册表值失败（HKCU\\{subkey}，错误码 {rc}）"),
+            rc,
+        ))
     }
 }
 
@@ -321,7 +428,11 @@ pub fn is_registered() -> bool {
 }
 
 /// 只读判断当前系统是否已将 `.md` 默认关联到 ThunderMD。
+/// 兼容 Windows 11 24H2+ 的 `UserChoiceLatest\ProgId` 与旧版 `UserChoice`。
 pub fn is_default_for_md() -> bool {
+    if let Some(prog) = reg_query_sz(MD_USER_CHOICE_LATEST_KEY, Some("ProgId")) {
+        return prog.eq_ignore_ascii_case(PROG_ID);
+    }
     if let Some(prog) = reg_query_sz(MD_USER_CHOICE_KEY, Some("ProgId")) {
         return prog.eq_ignore_ascii_case(PROG_ID);
     }
@@ -397,5 +508,27 @@ mod tests {
             "已注册，等待在系统设置中确认"
         );
         assert_eq!(AssocStatus::NotRegistered.label(), "未关联");
+    }
+
+    #[test]
+    fn access_denied_error_explains_low_integrity_and_normal_cases() {
+        let base = "创建注册表项失败（HKCU\\Software\\Classes\\ThunderMD.Markdown，错误码 5）".to_string();
+
+        let low = format_reg_error_with_rid(base.clone(), ERROR_ACCESS_DENIED, Some(0x1000));
+        assert!(low.contains("低完整性"));
+        assert!(low.contains("setintegritylevel Medium"));
+
+        let med = format_reg_error_with_rid(base.clone(), ERROR_ACCESS_DENIED, Some(0x2000));
+        assert!(!med.contains("低完整性"));
+        assert!(med.contains("拒绝访问"));
+
+        let other = format_reg_error_with_rid("其他错误".to_string(), 2, Some(0x1000));
+        assert_eq!(other, "其他错误");
+    }
+
+    #[test]
+    fn current_process_integrity_rid_is_readable() {
+        let rid = current_process_integrity_rid();
+        assert!(rid.is_some(), "should be able to query current process integrity RID");
     }
 }
