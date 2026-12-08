@@ -1960,4 +1960,427 @@ mod tests {
         let p = fence_enter_patch(unclosed_with_tilde, end_line1..end_line1).unwrap();
         assert_eq!(p.insert, "\n\n```");
     }
+
+    #[test]
+    fn editor_theme_switch_keeps_painted_glyph_uvs_valid_in_current_atlas() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, crate::theme::ThemeId::ZenHorizon);
+
+        let content = "# DevDeck — 全栈本地开发工作台设计文档\n\n\
+            > 定位：面向 Windows 全栈开发者的极致轻量级本地开发控制台。\n\n\
+            采用 `原生 HTML / CSS / TypeScript`（零框架）。\n";
+        let mut doc = Document::from_file("DESIGN.md".into(), content.into());
+        let cfg = EditorConfig {
+            font_size: 15.0,
+            max_content_width: 0.0,
+            auto_pair: true,
+            auto_pair_in_code: true,
+            paste_html_as_md: false,
+            show_line_numbers: true,
+            base_dir: None,
+        };
+
+        let run_step = |doc: &mut Document, switch_to: Option<crate::theme::ThemeId>, extra_preview: &str| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 500.0))),
+                focused: true,
+                ..Default::default()
+            };
+            let mut fresh_galley = None;
+            let mut atlas_img = None;
+            let mut out = ctx.run_ui(raw, |ui| {
+                if let Some(theme_id) = switch_to {
+                    crate::theme::apply(&ctx, theme_id);
+                    *ui.style_mut() = (*ctx.global_style()).clone();
+                }
+                if !extra_preview.is_empty() {
+                    let _ = ui.fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            extra_preview.to_owned(),
+                            egui::FontId::new(24.0, FontFamily::Name("bold".into())),
+                            egui::Color32::WHITE,
+                        )
+                    });
+                }
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = show(ui, doc, &cfg);
+                });
+                if let Some(cached) = doc.hl.cached_galley() {
+                    fresh_galley = Some(ui.fonts_mut(|f| f.layout_job((*cached.job).clone())));
+                }
+                atlas_img = Some(ui.fonts(|f| f.image()));
+            });
+            out.textures_delta.clear();
+
+            let mut rects = Vec::new();
+            let mut texts = Vec::new();
+            for cs in &out.shapes {
+                collect_rects_and_texts(&cs.shape, &mut rects, &mut texts);
+            }
+            let ed_text = texts
+                .iter()
+                .find(|t| t.galley.text().contains("全栈本地开发"))
+                .expect("editor text shape should be painted");
+            let fresh = fresh_galley.expect("fresh galley should be laid out");
+            let atlas = atlas_img.expect("atlas image should be readable");
+            assert_eq!(ed_text.galley.rows.len(), fresh.rows.len());
+            for (r, fr) in ed_text.galley.rows.iter().zip(fresh.rows.iter()) {
+                for (g, fg) in r.glyphs.iter().zip(fr.glyphs.iter()) {
+                    assert_eq!(g.uv_rect, fg.uv_rect, "stale glyph uv_rect for {:?}", g.chr);
+                    if !g.uv_rect.is_nothing() {
+                        let (x0, x1) = (g.uv_rect.min[0] as usize, g.uv_rect.max[0] as usize);
+                        let (y0, y1) = (g.uv_rect.min[1] as usize, g.uv_rect.max[1] as usize);
+                        assert!(x1 <= atlas.width() && y1 <= atlas.height());
+                        assert!(
+                            (y0..y1).any(|py| (x0..x1).any(|px| atlas[(px, py)].a() > 0)),
+                            "transparent glyph texels for {:?}",
+                            g.chr
+                        );
+                    }
+                }
+            }
+            assert!(texts.iter().any(|t| t.galley.text() == "1"), "line 1 gutter missing");
+        };
+
+        // 浅色初始 -> 帧内切深色 -> 下一帧图集重建 -> 帧内切浅色 -> 下一帧图集重建
+        run_step(&mut doc, None, "浅色初始预览标题ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        run_step(&mut doc, Some(crate::theme::ThemeId::CarbonGold), "");
+        run_step(&mut doc, None, "深色新图集大号粗体标题0123456789全栈本地开发工作台");
+        run_step(&mut doc, Some(crate::theme::ThemeId::ZenHorizon), "");
+        run_step(&mut doc, None, "浅色重建图集测试文字");
+    }
+
+    /// 模拟 OpenGL (`egui_glow`) 端的字体纹理上传状态：
+    /// `pos == None` 全量重建纹理，`pos == Some([x, y])` 局部覆盖子矩形。
+    struct SimulatedGpuFontAtlas {
+        image: Option<egui::ColorImage>,
+    }
+
+    impl SimulatedGpuFontAtlas {
+        fn new() -> Self {
+            Self { image: None }
+        }
+
+        fn apply(&mut self, delta: &mut egui::TexturesDelta) {
+            if let Some(deltas) = delta.set.get(&egui::TextureId::default()) {
+                for d in deltas {
+                    let egui::ImageData::Color(src) = &d.image;
+                    match d.pos {
+                        None => {
+                            self.image = Some((**src).clone());
+                        }
+                        Some([px, py]) => {
+                            let dst = self
+                                .image
+                                .as_mut()
+                                .expect("partial font atlas update without base texture");
+                            assert!(
+                                px + src.width() <= dst.width() && py + src.height() <= dst.height(),
+                                "partial delta [{px},{py}]+{}x{} exceeds GPU atlas {}x{}",
+                                src.width(),
+                                src.height(),
+                                dst.width(),
+                                dst.height()
+                            );
+                            for y in 0..src.height() {
+                                for x in 0..src.width() {
+                                    dst[(px + x, py + y)] = src[(x, y)];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            delta.clear();
+        }
+
+        fn verify_tessellated_text_quads(
+            &self,
+            ctx: &egui::Context,
+            shapes: Vec<egui::epaint::ClippedShape>,
+            ppp: f32,
+            editor_galley: &egui::Galley,
+        ) {
+            let gpu_img = self.image.as_ref().expect("GPU font atlas should be uploaded");
+            let [gw, gh] = gpu_img.size;
+            // 1. 校验编辑器每个非空字形在 GPU 实际纹理中均落在有效墨迹像素内
+            let mut glyph_checked = 0usize;
+            for row in &editor_galley.rows {
+                for g in &row.glyphs {
+                    if g.uv_rect.is_nothing() {
+                        continue;
+                    }
+                    let (x0, x1) = (g.uv_rect.min[0] as usize, g.uv_rect.max[0] as usize);
+                    let (y0, y1) = (g.uv_rect.min[1] as usize, g.uv_rect.max[1] as usize);
+                    assert!(
+                        x1 <= gw && y1 <= gh,
+                        "glyph {:?} uv_rect {:?} exceeds GPU atlas {}x{}",
+                        g.chr,
+                        g.uv_rect,
+                        gw,
+                        gh
+                    );
+                    assert!(
+                        (y0..y1).any(|py| (x0..x1).any(|px| gpu_img[(px, py)].a() > 0)),
+                        "glyph {:?} samples transparent pixels in GPU atlas",
+                        g.chr
+                    );
+                    glyph_checked += 1;
+                }
+            }
+            assert!(glyph_checked > 20, "expected >20 checked glyphs, got {glyph_checked}");
+
+            // 2. 经 ctx.tessellate 生成真实三角形网格，校验所有字体纹理 UV 均在 [0, 1] 内且网格非空
+            let primitives = ctx.tessellate(shapes, ppp);
+            let mut font_mesh_tris = 0usize;
+            for cp in &primitives {
+                if let egui::epaint::Primitive::Mesh(mesh) = &cp.primitive
+                    && mesh.texture_id == egui::TextureId::default()
+                {
+                    font_mesh_tris += mesh.indices.len() / 3;
+                    for v in &mesh.vertices {
+                        assert!(
+                            v.uv.x.is_finite()
+                                && v.uv.y.is_finite()
+                                && (0.0..=1.0).contains(&v.uv.x)
+                                && (0.0..=1.0).contains(&v.uv.y),
+                            "tessellated vertex UV out of [0,1]: {:?}",
+                            v.uv
+                        );
+                    }
+                }
+            }
+            assert!(
+                font_mesh_tris > 40,
+                "expected tessellated font triangles, got {font_mesh_tris}"
+            );
+        }
+    }
+
+    #[test]
+    fn editor_mid_pass_theme_switch_with_discard_updates_transfer_fn_and_gpu_atlas_in_same_frame() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, crate::theme::ThemeId::ZenHorizon);
+
+        let content = "# DevDeck — 全栈本地开发工作台设计文档\n\n\
+            > 定位：面向 Windows 全栈开发者的极致轻量级本地开发控制台。\n\n\
+            采用 `原生 HTML / CSS / TypeScript`（零框架）。\n";
+        let mut doc = Document::from_file("DESIGN.md".into(), content.into());
+        let cfg = EditorConfig {
+            font_size: 15.0,
+            max_content_width: 0.0,
+            auto_pair: true,
+            auto_pair_in_code: true,
+            paste_html_as_md: false,
+            show_line_numbers: true,
+            base_dir: None,
+        };
+        let mut gpu = SimulatedGpuFontAtlas::new();
+
+        // 逐一循环切换全部 5 套主题（含浅->深->浅->深->浅），并在帧内触发 request_discard（与 MdApp::set_theme 一致）
+        let cycle = [
+            crate::theme::ThemeId::ZenHorizon,
+            crate::theme::ThemeId::CarbonGold,
+            crate::theme::ThemeId::ScarletStreak,
+            crate::theme::ThemeId::TitaniumGlass,
+            crate::theme::ThemeId::AtelierContrast,
+            crate::theme::ThemeId::ZenHorizon,
+        ];
+
+        for (step, &target_theme) in cycle.iter().enumerate() {
+            let mut switched_in_pass1 = false;
+            let mut observed_transfer = None;
+            let mut observed_theme = None;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 500.0))),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                // 模拟 top_bar 在帧内切换主题并调用 request_discard("theme changed")
+                if step > 0 && !switched_in_pass1 {
+                    switched_in_pass1 = true;
+                    crate::theme::apply(&ctx, target_theme);
+                    ctx.request_discard("theme changed");
+                    *ui.style_mut() = (*ctx.global_style()).clone();
+                }
+                observed_transfer = Some(ui.fonts(|f| f.options().color_transfer_function));
+                observed_theme = Some(crate::theme::current_id(&ctx));
+                let _ = ui.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        format!("PreviewHeading-{step}-{}", target_theme.en_name()),
+                        egui::FontId::new(22.0, FontFamily::Name("bold".into())),
+                        egui::Color32::WHITE,
+                    )
+                });
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = show(ui, &mut doc, &cfg);
+                });
+            });
+
+            if step > 0 {
+                assert_eq!(
+                    out.platform_output.num_completed_passes, 2,
+                    "mid-pass theme switch to {:?} should complete in 2 passes via request_discard",
+                    target_theme
+                );
+            }
+            let expected_transfer = if target_theme.is_dark() {
+                egui::epaint::FontColorTransferFunction::DARK_MODE_DEFAULT
+            } else {
+                egui::epaint::FontColorTransferFunction::LIGHT_MODE_DEFAULT
+            };
+            assert_eq!(
+                observed_transfer,
+                Some(expected_transfer),
+                "presented pass must already use target theme {:?}'s transfer function",
+                target_theme
+            );
+            assert_eq!(observed_theme, Some(target_theme));
+
+            gpu.apply(&mut out.textures_delta);
+            let galley = doc.hl.cached_galley().expect("editor galley cached").clone();
+            gpu.verify_tessellated_text_quads(&ctx, out.shapes, out.pixels_per_point, &galley);
+        }
+
+        // 同时验证 max_passes = 1（禁用 discard 退化路径）下连续两帧 GPU 图集 UV 也完全有效
+        ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(1).unwrap());
+        let mut did_switch = false;
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 500.0))),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                if !did_switch {
+                    did_switch = true;
+                    crate::theme::apply(&ctx, crate::theme::ThemeId::CarbonGold);
+                    ctx.request_discard("theme changed");
+                    *ui.style_mut() = (*ctx.global_style()).clone();
+                }
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = show(ui, &mut doc, &cfg);
+                });
+            });
+            assert_eq!(out.platform_output.num_completed_passes, 1);
+            gpu.apply(&mut out.textures_delta);
+            let galley = doc.hl.cached_galley().expect("editor galley cached").clone();
+            gpu.verify_tessellated_text_quads(&ctx, out.shapes, out.pixels_per_point, &galley);
+        }
+    }
+
+    #[test]
+    fn editor_and_preview_custom_font_switch_with_theme_and_zoom_keep_gpu_atlas_valid() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, crate::theme::ThemeId::ZenHorizon);
+
+        let content = "# 自定义字体与主题联动测试\n\n\
+            正文包含中文、English、`inline_code` 与 **粗体标题**。\n\n\
+            - 列表项一：验证编辑器与预览区同步切换\n\
+            - 列表项二：验证高度缓存与图集 UV\n";
+        let mut doc = Document::from_file("FONT_TEST.md".into(), content.into());
+        let cfg = EditorConfig {
+            font_size: 15.0,
+            max_content_width: 0.0,
+            auto_pair: true,
+            auto_pair_in_code: true,
+            paste_html_as_md: false,
+            show_line_numbers: true,
+            base_dir: None,
+        };
+        let parse_opts = crate::markdown::ParseOptions {
+            sup_sub: false,
+            front_matter: true,
+            math: true,
+        };
+        let cat = crate::fonts::scan_system_fonts();
+        let custom_editor_font = cat
+            .families
+            .keys()
+            .find(|n| n.as_str() == "Cascadia Mono" || n.as_str() == "Consolas")
+            .cloned()
+            .unwrap_or_default();
+        let custom_preview_font = cat
+            .families
+            .keys()
+            .find(|n| n.as_str() == "Microsoft YaHei UI" || n.as_str() == "Microsoft YaHei")
+            .cloned()
+            .unwrap_or_default();
+
+        let mut gpu = SimulatedGpuFontAtlas::new();
+        let scenarios = [
+            (crate::theme::ThemeId::ZenHorizon, 1.0_f32, None),
+            (
+                crate::theme::ThemeId::CarbonGold,
+                1.25_f32,
+                Some(crate::fonts::FontChoice {
+                    preview: custom_preview_font,
+                    editor: custom_editor_font,
+                    code: String::new(),
+                }),
+            ),
+            (
+                crate::theme::ThemeId::ZenHorizon,
+                1.0_f32,
+                Some(crate::fonts::FontChoice::default()),
+            ),
+        ];
+
+        for (step, (theme_id, zoom, font_choice)) in scenarios.into_iter().enumerate() {
+            ctx.set_zoom_factor(zoom);
+            let mut applied_mid_pass = false;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(960.0, 540.0))),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let pcfg = crate::document::ParseConfig {
+                    theme: crate::theme::current_id(&ctx),
+                    font_size: 16.0,
+                    line_height: 1.6,
+                    para_spacing: 0.75,
+                    opts: &parse_opts,
+                    immediate: true,
+                };
+                doc.ensure_parsed(&ctx, &pcfg);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.columns(2, |cols| {
+                        let _ = show(&mut cols[0], &mut doc, &cfg);
+                        if let Some((parsed, th, key)) = doc.parsed.get() {
+                            let popts = crate::preview::PreviewOptions {
+                                base_dir: None,
+                                code_line_numbers: true,
+                                max_content_width: 0.0,
+                                allow_local_open: false,
+                                pending_images: None,
+                                highlight_block: None,
+                            };
+                            let _ = doc.preview.ui(&mut cols[1], doc.uid, parsed, th, key, popts);
+                        }
+                    });
+                });
+                // 模拟 settings_window 在 central_panel 之后同时切换主题与自定义字体并 request_discard
+                if step > 0 && !applied_mid_pass {
+                    applied_mid_pass = true;
+                    crate::theme::apply(&ctx, theme_id);
+                    ctx.request_discard("theme changed");
+                    if let Some(choice) = font_choice.as_ref() {
+                        crate::fonts::apply_choice(&ctx, Some(&cat), choice);
+                        ctx.request_discard("fonts changed");
+                    }
+                }
+            });
+            if step > 0 {
+                assert_eq!(out.platform_output.num_completed_passes, 2);
+            }
+            gpu.apply(&mut out.textures_delta);
+            let galley = doc.hl.cached_galley().expect("editor galley cached").clone();
+            gpu.verify_tessellated_text_quads(&ctx, out.shapes, out.pixels_per_point, &galley);
+        }
+    }
 }

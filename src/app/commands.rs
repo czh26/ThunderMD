@@ -40,6 +40,7 @@ pub(crate) fn block_index_for_byte_range(block_ranges: &[Range<usize>], target: 
 
 impl MdApp {
     pub(super) fn set_theme(&mut self, ctx: &egui::Context, id: ThemeId) {
+        let changed = self.settings.theme != id;
         self.settings.theme = id;
         if id.is_dark() {
             self.settings.dark_theme = id;
@@ -47,6 +48,9 @@ impl MdApp {
             self.settings.light_theme = id;
         }
         theme::apply(ctx, id);
+        if changed {
+            ctx.request_discard("theme changed");
+        }
         ctx.request_repaint();
     }
 

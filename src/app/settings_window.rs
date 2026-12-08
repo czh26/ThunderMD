@@ -563,6 +563,7 @@ impl MdApp {
         if fonts_changed {
             let choice = self.font_choice();
             fonts::apply_choice(ctx, self.font_catalog.as_ref(), &choice);
+            ctx.request_discard("fonts changed");
         }
     }
 }

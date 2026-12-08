@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 fn font_gen_id() -> egui::Id {
@@ -21,6 +22,48 @@ fn font_gen_id() -> egui::Id {
 
 pub fn font_generation_for(ctx: &egui::Context) -> u64 {
     ctx.data(|d| d.get_temp::<u64>(font_gen_id()).unwrap_or(1))
+}
+
+#[derive(Clone)]
+struct AtlasEpochState {
+    epoch: u64,
+    sentinel: Arc<egui::Galley>,
+    options: egui::epaint::TextOptions,
+}
+
+static NEXT_ATLAS_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+fn atlas_sentinel_job() -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_rows = 0;
+    job
+}
+
+/// 返回当前上下文/视口字体图集（`GlyphAtlas`）的全局单调代际号。
+///
+/// `epaint` 会在深/浅色主题切换（`TextOptions::color_transfer_function` 变化）、其它 `TextOptions`
+/// 变化、图集填充率超过 80% 自动清空重建或 `ctx.set_fonts` 重建 `Fonts` 时丢弃旧图集并清空内部
+/// `GalleyCache`，导致外部缓存的 `Galley` 内 `UvRect` 失效（文字乱码或消失）。
+/// 通过零排版/零字形分配（`max_rows = 0`）的哨兵 `Arc<Galley>` 指针存活探测与当前 `TextOptions`
+/// 校验，可在 O(1) 内捕获全部图集重建，且持有旧 `Arc` 杜绝地址复用（ABA）；
+/// 同时 `layout_job` 会将本 pass 标记为 `used_since_begin_pass = true`，确保同帧后续的
+/// `ctx.set_fonts` 延迟到下一 pass 生效，不会在已绘制缓存 `Galley` 之后中途替换图集。
+pub fn font_atlas_epoch_for(ctx: &egui::Context) -> u64 {
+    let (probe, cur_options) = ctx.fonts_mut(|f| (f.layout_job(atlas_sentinel_job()), *f.options()));
+    let state_id = egui::Id::unique(("thundermd_atlas_epoch", ctx.viewport_id()));
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_insert_with(state_id, || AtlasEpochState {
+            epoch: NEXT_ATLAS_EPOCH.fetch_add(1, Ordering::Relaxed),
+            sentinel: Arc::clone(&probe),
+            options: cur_options,
+        });
+        if !Arc::ptr_eq(&state.sentinel, &probe) || state.options != cur_options {
+            state.epoch = NEXT_ATLAS_EPOCH.fetch_add(1, Ordering::Relaxed);
+            state.sentinel = probe;
+            state.options = cur_options;
+        }
+        state.epoch
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -606,6 +649,7 @@ pub fn apply_choice(ctx: &egui::Context, catalog: Option<&FontCatalog>, choice: 
     ctx.set_fonts(fonts);
     let next = font_generation_for(ctx).wrapping_add(1);
     ctx.data_mut(|d| d.insert_temp(font_gen_id(), next));
+    ctx.request_repaint();
 }
 
 fn build_fonts(catalog: Option<&FontCatalog>, choice: &FontChoice) -> FontDefinitions {

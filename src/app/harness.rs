@@ -81,6 +81,9 @@ impl MdApp {
 
     pub(super) fn self_test_screenshot(&mut self, ctx: &egui::Context) {
         let Some(shot) = self.shot.as_mut() else { return };
+        if ctx.will_discard() {
+            return;
+        }
         shot.frames += 1;
         let frames = shot.frames;
         let commands = if !shot.ran_commands && frames == 4 {

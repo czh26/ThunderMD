@@ -43,6 +43,7 @@ struct GalleyCacheKey {
     wrap_width_bits: u32,
     ppp_bits: u32,
     font_gen: u64,
+    atlas_epoch: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,6 +334,7 @@ impl Highlighter {
             wrap_width_bits: wrap_width.to_bits(),
             ppp_bits: ui.ctx().pixels_per_point().to_bits(),
             font_gen: crate::fonts::font_generation_for(ui.ctx()),
+            atlas_epoch: crate::fonts::font_atlas_epoch_for(ui.ctx()),
         };
         if let Some((cached_key, galley, _)) = &self.galley_cache
             && *cached_key == key
@@ -1267,5 +1269,397 @@ after  ";
         hl.bind_bumped_version(2, updated);
         assert!(hl.is_line_index_synced(2, updated.len()));
         assert_eq!(hl.total_chars(), updated.chars().count());
+    }
+
+    fn assert_galley_uvs_match_fresh_atlas(ui: &egui::Ui, galley: &Galley) {
+        let fresh = ui.fonts_mut(|f| f.layout_job((*galley.job).clone()));
+        assert_eq!(
+            galley.rows.len(),
+            fresh.rows.len(),
+            "row count mismatch vs fresh layout"
+        );
+        let atlas = ui.fonts(|f| f.image());
+        let mut checked = 0usize;
+        for (row, fresh_row) in galley.rows.iter().zip(fresh.rows.iter()) {
+            assert_eq!(row.glyphs.len(), fresh_row.glyphs.len(), "glyph count mismatch");
+            for (g, fg) in row.glyphs.iter().zip(fresh_row.glyphs.iter()) {
+                assert_eq!(
+                    g.uv_rect, fg.uv_rect,
+                    "stale uv_rect for {:?}: cached={:?} fresh={:?}",
+                    g.chr, g.uv_rect, fg.uv_rect
+                );
+                if !g.uv_rect.is_nothing() {
+                    let x0 = g.uv_rect.min[0] as usize;
+                    let x1 = g.uv_rect.max[0] as usize;
+                    let y0 = g.uv_rect.min[1] as usize;
+                    let y1 = g.uv_rect.max[1] as usize;
+                    assert!(
+                        x1 <= atlas.width() && y1 <= atlas.height(),
+                        "uv_rect out of atlas bounds {:?} for {:?} (atlas {}x{})",
+                        g.uv_rect,
+                        g.chr,
+                        atlas.width(),
+                        atlas.height()
+                    );
+                    let has_ink = (y0..y1).any(|py| (x0..x1).any(|px| atlas[(px, py)].a() > 0));
+                    assert!(has_ink, "uv_rect points to empty transparent texels for {:?}", g.chr);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 10, "expected to verify non-empty glyphs, got {checked}");
+    }
+
+    #[test]
+    fn layout_galley_invalidates_after_mid_pass_light_dark_theme_switch() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+
+        let text = "# DevDeck — 全栈本地开发工作台设计文档\n\n\
+            > 定位：面向 Windows 全栈开发者的极致轻量级本地开发控制台。\n\n\
+            采用 `原生 HTML / CSS / TypeScript`（零框架）。\n";
+        let font = FontId::new(15.0, egui::FontFamily::Name("editor".into()));
+        let mut hl = Highlighter::default();
+
+        // Pass 1: 浅色主题初始布局（同时在图集中塞入其它字符，模拟顶栏/侧栏/预览）
+        let mut g_light_1 = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "ThunderMD 文件 文章 大纲 搜索 预览标题".into(),
+                    FontId::proportional(20.0),
+                    Color32::BLACK,
+                )
+            });
+            g_light_1 = Some(hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 480.0, None, false));
+        });
+        out.textures_delta.clear();
+
+        // Pass 2: 模拟在顶栏/快捷键中帧内切换为深色主题，随后同一帧内渲染编辑器
+        let mut g_dark_same_pass = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::theme::apply(&ctx, ThemeId::CarbonGold);
+            g_dark_same_pass = Some(hl.layout_galley(ui, 1, text, ThemeId::CarbonGold, &font, 480.0, None, false));
+        });
+        out.textures_delta.clear();
+
+        // Pass 3: 下一帧 epaint::Fonts::begin_pass 因 TextOptions 变化清空字体图集；
+        // 模拟预览/侧栏先在新图集中分配不同字形，再渲染编辑器
+        let mut g_dark_next_pass = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "另一批完全不同的大号粗体预览字符ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
+                    FontId::new(26.0, egui::FontFamily::Name("bold".into())),
+                    Color32::WHITE,
+                )
+            });
+            let g = hl.layout_galley(ui, 1, text, ThemeId::CarbonGold, &font, 480.0, None, false);
+            assert_galley_uvs_match_fresh_atlas(ui, &g);
+            g_dark_next_pass = Some(g);
+        });
+        out.textures_delta.clear();
+        assert!(
+            !Arc::ptr_eq(g_dark_same_pass.as_ref().unwrap(), g_dark_next_pass.as_ref().unwrap()),
+            "图集因深浅切换重建后，必须放弃旧图集的缓存 Galley"
+        );
+
+        // Pass 4: 稳定空闲帧必须继续 O(1) 复用同一 Arc<Galley>
+        let mut g_dark_idle = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let g = hl.layout_galley(ui, 1, text, ThemeId::CarbonGold, &font, 480.0, None, false);
+            assert_galley_uvs_match_fresh_atlas(ui, &g);
+            g_dark_idle = Some(g);
+        });
+        out.textures_delta.clear();
+        assert!(
+            Arc::ptr_eq(g_dark_next_pass.as_ref().unwrap(), g_dark_idle.as_ref().unwrap()),
+            "无图集变化时应继续零拷贝复用 Arc<Galley>"
+        );
+
+        // Pass 5 -> Pass 6: 再从深色切回浅色（复现截图 2 文字消失场景）
+        let mut g_back_light_same = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+            g_back_light_same = Some(hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 480.0, None, false));
+        });
+        out.textures_delta.clear();
+
+        let mut g_back_light_next = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let g = hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 480.0, None, false);
+            assert_galley_uvs_match_fresh_atlas(ui, &g);
+            g_back_light_next = Some(g);
+        });
+        out.textures_delta.clear();
+        assert!(
+            !Arc::ptr_eq(g_back_light_same.as_ref().unwrap(), g_back_light_next.as_ref().unwrap()),
+            "深色切回浅色后，必须放弃旧图集的缓存 Galley"
+        );
+    }
+
+    #[test]
+    fn layout_galley_invalidates_background_tab_after_roundtrip_theme_switch() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+
+        let text_a = "# 标签A\n后台标签正文与中文字符测试\n";
+        let text_b = "# 标签B\n切换主题期间活跃的标签页\n";
+        let font = FontId::new(15.0, egui::FontFamily::Name("editor".into()));
+        let mut hl_a = Highlighter::default();
+        let mut hl_b = Highlighter::default();
+
+        // Pass 1: 浅色下渲染标签 A
+        let mut g_a_before = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "占位字符用于偏移旧图集位置ABCDEFGHIJ".into(),
+                    FontId::proportional(22.0),
+                    Color32::BLACK,
+                )
+            });
+            g_a_before = Some(hl_a.layout_galley(ui, 1, text_a, ThemeId::ZenHorizon, &font, 400.0, None, false));
+        });
+        out.textures_delta.clear();
+
+        // Pass 2..5: 切到标签 B，完成 浅色 -> 深色 -> 浅色 往返切换（标签 A 全程未渲染）
+        crate::theme::apply(&ctx, ThemeId::CarbonGold);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = hl_b.layout_galley(ui, 1, text_b, ThemeId::CarbonGold, &font, 400.0, None, false);
+        });
+        out.textures_delta.clear();
+
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = hl_b.layout_galley(ui, 1, text_b, ThemeId::ZenHorizon, &font, 400.0, None, false);
+        });
+        out.textures_delta.clear();
+
+        // Pass 6: 切回标签 A（主题名仍是 ZenHorizon，但底层图集已重建！）
+        let mut g_a_after = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let g = hl_a.layout_galley(ui, 1, text_a, ThemeId::ZenHorizon, &font, 400.0, None, false);
+            assert_galley_uvs_match_fresh_atlas(ui, &g);
+            g_a_after = Some(g);
+        });
+        out.textures_delta.clear();
+        assert!(
+            !Arc::ptr_eq(g_a_before.as_ref().unwrap(), g_a_after.as_ref().unwrap()),
+            "浅->深->浅往返后切回后台标签页，必须重建 Galley 而非复用旧图集缓存"
+        );
+    }
+
+    #[test]
+    fn layout_galley_invalidates_after_deferred_set_fonts() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+
+        let text = "# 延迟字体切换测试\nMixed CJK 与 ASCII 文本 12345\n";
+        let font = FontId::new(15.0, egui::FontFamily::Name("editor".into()));
+        let mut hl = Highlighter::default();
+
+        // 模拟帧内已排版过文本后调用 set_fonts（deferred 到下一帧生效）
+        let mut g_before_fonts = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ui.fonts_mut(|f| f.layout_no_wrap("先触发used".into(), FontId::proportional(14.0), Color32::BLACK));
+            let mut defs = ui.fonts(|f| f.definitions().clone());
+            defs.font_data.insert(
+                "dummy_copy".into(),
+                Arc::new(egui::FontData::from_static(
+                    include_bytes!("../Cargo.toml"), // 仅用于构造不同的 FontDefinitions；不加入任何 family
+                )),
+            );
+            ctx.set_fonts(defs);
+            g_before_fonts = Some(hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 400.0, None, false));
+        });
+        out.textures_delta.clear();
+
+        let mut g_after_fonts = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ui.fonts_mut(|f| {
+                f.layout_no_wrap("偏移新图集位置XYZ".into(), FontId::proportional(20.0), Color32::BLACK)
+            });
+            let g = hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 400.0, None, false);
+            assert_galley_uvs_match_fresh_atlas(ui, &g);
+            g_after_fonts = Some(g);
+        });
+        out.textures_delta.clear();
+        assert!(
+            !Arc::ptr_eq(g_before_fonts.as_ref().unwrap(), g_after_fonts.as_ref().unwrap()),
+            "延迟生效的 set_fonts 重建 Fonts 后，必须重建缓存 Galley"
+        );
+    }
+
+    #[test]
+    fn layout_galley_invalidates_after_atlas_overflow_clear() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+
+        let text = "# 图集自动清空测试\nMixed CJK 与 ASCII 文本 12345\n";
+        let font = FontId::new(15.0, egui::FontFamily::Name("editor".into()));
+        let mut hl = Highlighter::default();
+
+        // 模拟图集填充率超过 80% 触发 epaint 自动清空（主题与字体均不变）
+        let raw_small_atlas = || egui::RawInput {
+            max_texture_side: Some(1024),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw_small_atlas(), |ui| {
+            let g = hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 400.0, None, false);
+            assert_galley_uvs_match_fresh_atlas(ui, &g);
+        });
+        out.textures_delta.clear();
+
+        // 持续在大字号下光栅化不重复字符直到图集填充率 > 0.8
+        let mut fill = 0.0_f32;
+        let mut g_before_overflow = None;
+        let mut batch_idx = 0u32;
+        while fill <= 0.8 && batch_idx < 20 {
+            let mut out = ctx.run_ui(raw_small_atlas(), |ui| {
+                g_before_overflow = Some(hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 400.0, None, false));
+                let sz = 64.0 + (batch_idx as f32) * 3.0;
+                let s: String = (0x4E00u32 + batch_idx * 40..0x4E00u32 + (batch_idx + 1) * 40)
+                    .filter_map(char::from_u32)
+                    .collect();
+                let _ = ui.fonts_mut(|f| f.layout_no_wrap(s, FontId::proportional(sz), Color32::BLACK));
+                fill = ui.fonts(|f| f.font_atlas_fill_ratio());
+            });
+            out.textures_delta.clear();
+            batch_idx += 1;
+        }
+        assert!(fill > 0.8, "failed to push atlas fill_ratio above 0.8 (got {fill})");
+
+        // 下一帧 begin_pass 会清空图集；随后渲染编辑器必须重新排版而不是复用旧 Galley
+        let mut g_after_overflow = None;
+        let mut out = ctx.run_ui(raw_small_atlas(), |ui| {
+            let g = hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 400.0, None, false);
+            assert_galley_uvs_match_fresh_atlas(ui, &g);
+            g_after_overflow = Some(g);
+        });
+        out.textures_delta.clear();
+        assert!(
+            !Arc::ptr_eq(g_before_overflow.as_ref().unwrap(), g_after_overflow.as_ref().unwrap()),
+            "图集超 80% 自动清空重建后，必须放弃旧图集的缓存 Galley"
+        );
+    }
+
+    #[test]
+    fn layout_galley_idle_hit_defers_same_frame_set_fonts_until_next_pass() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+
+        let text = "# 空闲复用保护\n中文与 ASCII 混合段落 12345\n";
+        let font = FontId::new(15.0, egui::FontFamily::Name("editor".into()));
+        let mut hl = Highlighter::default();
+
+        // Pass 1: 首次排版填充缓存
+        let mut g1 = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            g1 = Some(hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 420.0, None, false));
+        });
+        out.textures_delta.clear();
+
+        // Pass 2: 无任何其它文本排版，仅靠 layout_galley 空闲命中缓存，随后同帧调用 set_fonts。
+        // font_atlas_epoch_for 必须已标记 used_since_begin_pass = true，从而让 set_fonts 延迟到 Pass 3，
+        // 避免把 Pass 2 已绘制的缓存 Galley 背后的图集抽空。
+        let mut g2 = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let g = hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 420.0, None, false);
+            assert!(Arc::ptr_eq(g1.as_ref().unwrap(), &g), "Pass 2 应命中缓存");
+            let mut defs = ui.fonts(|f| f.definitions().clone());
+            defs.font_data.insert(
+                "dummy_defer_guard".into(),
+                Arc::new(egui::FontData::from_static(include_bytes!("../Cargo.toml"))),
+            );
+            ctx.set_fonts(defs);
+            // 同帧立即校验：当前图集尚未被抽空，缓存 Galley 仍完全有效
+            assert_galley_uvs_match_fresh_atlas(ui, &g);
+            g2 = Some(g);
+        });
+        out.textures_delta.clear();
+
+        // Pass 3: 延迟的 set_fonts 在 begin_pass 生效，图集重建，必须放弃旧 Galley 并重新排版
+        let mut g3 = None;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "偏移新图集位置987654321".into(),
+                    FontId::proportional(22.0),
+                    Color32::BLACK,
+                )
+            });
+            let g = hl.layout_galley(ui, 1, text, ThemeId::ZenHorizon, &font, 420.0, None, false);
+            assert_galley_uvs_match_fresh_atlas(ui, &g);
+            g3 = Some(g);
+        });
+        out.textures_delta.clear();
+        assert!(
+            !Arc::ptr_eq(g2.as_ref().unwrap(), g3.as_ref().unwrap()),
+            "Pass 3 字体定义生效后必须重建 Galley"
+        );
+    }
+
+    #[test]
+    fn layout_galley_invalidates_across_dpi_zoom_and_theme_switches_with_overlay() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+
+        let text = "# DPI 与缩放叠加测试\nSearch target 中文目标与 `code` 段落\nSearch target 第二行\n";
+        let font = FontId::new(15.0, egui::FontFamily::Name("editor".into()));
+        let mut hl = Highlighter::default();
+        let m1_start = text.find("Search").unwrap();
+        let m2_start = text.rfind("Search").unwrap();
+        let matches = vec![m1_start..m1_start + 6, m2_start..m2_start + 6];
+
+        let steps = [
+            (1.0_f32, ThemeId::ZenHorizon),
+            (1.5, ThemeId::CarbonGold),
+            (2.0, ThemeId::ScarletStreak),
+            (1.25, ThemeId::TitaniumGlass),
+            (1.0, ThemeId::AtelierContrast),
+            (1.0, ThemeId::ZenHorizon),
+        ];
+
+        let mut prev_galley: Option<Arc<Galley>> = None;
+        for (idx, (zoom, theme_id)) in steps.into_iter().enumerate() {
+            ctx.set_zoom_factor(zoom);
+            crate::theme::apply(&ctx, theme_id);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let overlay = Some(FindOverlay {
+                    matches: &matches,
+                    current: Some(idx % matches.len()),
+                    key: 77,
+                });
+                let g = hl.layout_galley(ui, 1, text, theme_id, &font, 460.0, overlay, false);
+                assert_galley_uvs_match_fresh_atlas(ui, &g);
+                if let Some(prev) = &prev_galley {
+                    assert!(!Arc::ptr_eq(prev, &g), "zoom/theme 变化后不应复用旧 Galley");
+                }
+                prev_galley = Some(g);
+            });
+            out.textures_delta.clear();
+
+            // 紧随其后的空闲帧应继续零拷贝复用
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let overlay_idle = Some(FindOverlay {
+                    matches: &matches,
+                    current: Some(idx % matches.len()),
+                    key: 77,
+                });
+                let g = hl.layout_galley(ui, 1, text, theme_id, &font, 460.0, overlay_idle, false);
+                assert!(
+                    Arc::ptr_eq(prev_galley.as_ref().unwrap(), &g),
+                    "同 zoom/theme/overlay 空闲帧应复用同一 Arc<Galley>"
+                );
+            });
+            out.textures_delta.clear();
+        }
     }
 }
