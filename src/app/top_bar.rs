@@ -453,7 +453,7 @@ impl MdApp {
         });
         menu_resp.on_hover_text("菜单（文件 / 编辑 / 视图 / 主题 / 设置 / 帮助）");
 
-        // 右区：分段模式胶囊（编辑 | 分屏 | 预览）+ ⚡ 主题切换钮 + 自定义窗口三按钮
+        // 右区：分段模式胶囊（编辑 | 分屏 | 预览）+ 日/夜主题切换钮 + 自定义窗口三按钮
         self.paint_mode_switch(ui, layout.mode_rect, spec, layout.content_top_px, layout.content_bot_px);
         self.theme_toggle_button_at(ui, layout.theme_btn_rect);
         if let Some(btns) = &layout.window_buttons {
@@ -629,9 +629,10 @@ impl MdApp {
         ui.painter().rect_filled(rect, ms.outer_radius, bg);
         ui.painter()
             .rect_stroke(rect, ms.outer_radius, ms.container_stroke, StrokeKind::Inside);
-        let bolt_side = (rect.width().min(rect.height()) - CHROME.theme_bolt_inset * 2.0).max(12.0);
-        let bolt_rect = Rect::from_center_size(rect.center(), vec2(bolt_side, bolt_side));
-        theme::paint_bolt_on(ui.painter(), bolt_rect, theme::BOLT_YELLOW, bg);
+        let icon_side = (rect.width().min(rect.height()) - CHROME.theme_icon_inset * 2.0).max(12.0);
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_side, icon_side));
+        let active_or_hovered = resp.hovered() || resp.is_pointer_button_down_on();
+        theme::paint_theme_mode_icon(ui.painter(), icon_rect, spec.is_dark, active_or_hovered);
 
         if resp.clicked() {
             self.toggle_day_night(&ctx);
@@ -658,7 +659,7 @@ impl MdApp {
             .show(|ui| {
                 ui.set_min_width(256.0);
                 ui.label(egui::RichText::new("选择界面主题").strong());
-                ui.weak("左键 ⚡ 快速切换日/夜 · 右键打开列表");
+                ui.weak("左键日/夜图标快速切换 · 右键打开列表");
                 ui.separator();
                 for id in ThemeId::ALL {
                     let s = id.spec();

@@ -95,7 +95,7 @@ pub struct ChromeMetrics {
     pub new_tab_icon_half: f32,
     pub new_tab_stroke_w: f32,
 
-    // 顶栏右区：模式切换胶囊 + ⚡ 主题按钮 + 窗口控制三键
+    // 顶栏右区：模式切换胶囊 + 日/夜主题按钮 + 窗口控制三键
     pub mode_switch_width: f32,
     pub mode_switch_width_compact: f32,
     pub mode_font_size: f32,
@@ -110,7 +110,7 @@ pub struct ChromeMetrics {
     pub mode_angular_inner_radius: u8,
     pub theme_btn_width: f32,
     pub theme_btn_width_compact: f32,
-    pub theme_bolt_inset: f32,
+    pub theme_icon_inset: f32,
     pub right_section_gap: f32,
     pub right_section_gap_compact: f32,
     pub win_btn_width: f32,
@@ -228,7 +228,7 @@ pub const CHROME: ChromeMetrics = ChromeMetrics {
     mode_angular_inner_radius: 6,
     theme_btn_width: 32.0,
     theme_btn_width_compact: 26.0,
-    theme_bolt_inset: 6.0,
+    theme_icon_inset: 6.0,
     right_section_gap: 9.0,
     right_section_gap_compact: 4.0,
     win_btn_width: 34.0,
@@ -878,6 +878,14 @@ pub struct ThemeSpec {
 pub const BOLT_YELLOW: Color32 = hex(0xFACC15);
 /// 浅色背景专用暖琥珀金微描边色，保证亮黄闪电在白/米白纸面上边界锐利不发虚。
 pub const BOLT_LIGHT_RIM: Color32 = hex(0xCA8A04);
+/// 日间模式顶栏太阳图标主色（在纯白与 03 暖砂岩底面上均满足 WCAG 3:1+ 非文本对比度）。
+pub const SUN_AMBER: Color32 = hex(0xC2620A);
+/// 日间模式顶栏太阳图标悬停/按下高亮色。
+pub const SUN_AMBER_HOVER: Color32 = hex(0x9A4B06);
+/// 夜间模式顶栏月亮图标主色（柔和月光金，与黑金/钛晶深底保持高对比）。
+pub const MOON_GOLD: Color32 = hex(0xFCD34D);
+/// 夜间模式顶栏月亮图标悬停/按下高亮色。
+pub const MOON_GOLD_HOVER: Color32 = hex(0xFEF08A);
 
 const ZEN_HORIZON: ThemeSpec = {
     let canvas = hex(0xFAF9F5);
@@ -2618,6 +2626,180 @@ pub fn paint_bolt(painter: &Painter, rect: Rect, color: Color32) {
     paint_bolt_impl(painter, rect, color, Some((rim_sw, rim_col)));
 }
 
+/// 返回顶栏日/夜主题按钮图标颜色（浅色主题显示暖琥珀太阳，深色主题显示月光金新月）。
+#[inline]
+pub const fn theme_mode_icon_color(is_dark: bool, hovered_or_active: bool) -> Color32 {
+    if is_dark {
+        if hovered_or_active { MOON_GOLD_HOVER } else { MOON_GOLD }
+    } else if hovered_or_active {
+        SUN_AMBER_HOVER
+    } else {
+        SUN_AMBER
+    }
+}
+
+/// 绘制矢量太阳图标（用于日间主题的顶栏主题切换按钮）。
+pub fn paint_sun_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let side = rect.width().min(rect.height());
+    if side <= 1.0 {
+        return;
+    }
+    let scale = side / 24.0;
+    if scale <= 0.05 {
+        return;
+    }
+    let ppp = painter.pixels_per_point().max(1.0);
+    let cx = snap_px(rect.center().x, ppp);
+    let cy = snap_px(rect.center().y, ppp);
+    let center = pos2(cx, cy);
+
+    // 中心实心日轮
+    painter.circle_filled(center, 4.1 * scale, color);
+
+    // 8 条等角辐射日光（统一线宽与清晰留白）
+    let sw = (1.75 * scale).clamp(1.25, 2.2);
+    let stroke = Stroke::new(sw, color);
+    let r_in = 6.7 * scale;
+    let r_out = 9.4 * scale;
+    for k in 0..8 {
+        let angle = k as f32 * std::f32::consts::FRAC_PI_4;
+        let (sin_a, cos_a) = angle.sin_cos();
+        let p0 = pos2(cx + cos_a * r_in, cy + sin_a * r_in);
+        let p1 = pos2(cx + cos_a * r_out, cy + sin_a * r_out);
+        painter.line_segment([p0, p1], stroke);
+    }
+}
+
+/// 绘制矢量新月图标（用于夜间主题的顶栏主题切换按钮）。
+///
+/// 由外圆弧与右上内切凹弧构成的精确月牙网格（单 Mesh 零接缝 + 解析法线 1px 抗锯齿羽化裙边），
+/// 无需依赖不透明背景挖空，兼容所有深/浅底与半透明玻璃表面。
+pub fn paint_moon_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let side = rect.width().min(rect.height());
+    if side <= 1.0 {
+        return;
+    }
+    let scale = side / 24.0;
+    if scale <= 0.05 {
+        return;
+    }
+    let ppp = painter.pixels_per_point().max(1.0);
+    // 月牙重心偏左下，外圆心微调向右上实现光学居中
+    let c1 = pos2(rect.center().x + 0.45 * scale, rect.center().y - 0.35 * scale);
+    let r_outer = 8.4 * scale;
+    let c2 = c1 + vec2(3.4 * scale, -3.2 * scale);
+    let r_inner = 7.2 * scale;
+
+    let d_vec = c2 - c1;
+    let d = d_vec.length();
+    let alpha = d_vec.y.atan2(d_vec.x);
+    let cos_b1 = ((r_outer * r_outer + d * d - r_inner * r_inner) / (2.0 * r_outer * d)).clamp(-1.0, 1.0);
+    let beta1 = cos_b1.acos();
+
+    let theta1_start = alpha + beta1;
+    let theta1_end = alpha - beta1 + std::f32::consts::TAU;
+
+    let p1 = pos2(c1.x + r_outer * theta1_start.cos(), c1.y + r_outer * theta1_start.sin());
+    let p2 = pos2(c1.x + r_outer * theta1_end.cos(), c1.y + r_outer * theta1_end.sin());
+
+    let phi_start = (p1.y - c2.y).atan2(p1.x - c2.x);
+    let mut phi_end = (p2.y - c2.y).atan2(p2.x - c2.x);
+    if phi_end <= phi_start {
+        phi_end += std::f32::consts::TAU;
+    }
+
+    const SEGMENTS: usize = 28;
+    let feather = 0.75 / ppp;
+    let mut outer_pts = Vec::with_capacity(SEGMENTS + 1);
+    let mut inner_pts = Vec::with_capacity(SEGMENTS + 1);
+    let mut outer_fringe = Vec::with_capacity(SEGMENTS + 1);
+    let mut inner_fringe = Vec::with_capacity(SEGMENTS + 1);
+
+    for i in 0..=SEGMENTS {
+        let t = i as f32 / SEGMENTS as f32;
+        let th = theta1_start + (theta1_end - theta1_start) * t;
+        let (st, ct) = th.sin_cos();
+        let op = if i == 0 {
+            p1
+        } else if i == SEGMENTS {
+            p2
+        } else {
+            pos2(c1.x + r_outer * ct, c1.y + r_outer * st)
+        };
+        outer_pts.push(op);
+        outer_fringe.push(pos2(op.x + ct * feather, op.y + st * feather));
+
+        let ph = phi_start + (phi_end - phi_start) * t;
+        let (sp, cp) = ph.sin_cos();
+        let ip = if i == 0 {
+            p1
+        } else if i == SEGMENTS {
+            p2
+        } else {
+            pos2(c2.x + r_inner * cp, c2.y + r_inner * sp)
+        };
+        inner_pts.push(ip);
+        // 内凹弧的外法线指向圆心 c2（远离月牙实体）
+        inner_fringe.push(pos2(ip.x - cp * feather, ip.y - sp * feather));
+    }
+
+    let mut mesh = Mesh::default();
+    let n = SEGMENTS + 1;
+    let outer_base = 0u32;
+    let inner_base = n as u32;
+    let outer_fringe_base = (2 * n) as u32;
+    let inner_fringe_base = (3 * n) as u32;
+
+    for &p in &outer_pts {
+        mesh.colored_vertex(p, color);
+    }
+    for &p in &inner_pts {
+        mesh.colored_vertex(p, color);
+    }
+    for &p in &outer_fringe {
+        mesh.colored_vertex(p, Color32::TRANSPARENT);
+    }
+    for &p in &inner_fringe {
+        mesh.colored_vertex(p, Color32::TRANSPARENT);
+    }
+
+    for i in 0..SEGMENTS {
+        let i0 = i as u32;
+        let i1 = i0 + 1;
+        // 1. 实心月牙主体
+        if i == 0 {
+            mesh.add_triangle(outer_base, outer_base + 1, inner_base + 1);
+        } else if i == SEGMENTS - 1 {
+            mesh.add_triangle(outer_base + i0, outer_base + i1, inner_base + i0);
+        } else {
+            mesh.add_triangle(outer_base + i0, outer_base + i1, inner_base + i1);
+            mesh.add_triangle(outer_base + i0, inner_base + i1, inner_base + i0);
+        }
+        // 2. 外圆弧 1px 抗锯齿羽化裙边
+        mesh.add_triangle(outer_base + i0, outer_fringe_base + i0, outer_fringe_base + i1);
+        mesh.add_triangle(outer_base + i0, outer_fringe_base + i1, outer_base + i1);
+        // 3. 内凹弧 1px 抗锯齿羽化裙边
+        mesh.add_triangle(inner_base + i0, inner_fringe_base + i1, inner_fringe_base + i0);
+        mesh.add_triangle(inner_base + i0, inner_base + i1, inner_fringe_base + i1);
+    }
+    // 4. 两个月牙尖端的羽化封口三角
+    mesh.add_triangle(outer_base, outer_fringe_base, inner_fringe_base);
+    let last = SEGMENTS as u32;
+    mesh.add_triangle(outer_base + last, inner_fringe_base + last, outer_fringe_base + last);
+
+    painter.add(mesh);
+}
+
+/// 根据当前深/浅色主题绘制顶栏日/夜切换图标（日间显示太阳，夜间显示月亮）。
+pub fn paint_theme_mode_icon(painter: &Painter, rect: Rect, is_dark: bool, hovered_or_active: bool) {
+    let color = theme_mode_icon_color(is_dark, hovered_or_active);
+    if is_dark {
+        paint_moon_icon(painter, rect, color);
+    } else {
+        paint_sun_icon(painter, rect, color);
+    }
+}
+
 /// 绘制顶栏品牌徽标（5 套主题统一采用方案 F 去圆弧亮黄钝尖闪电）。
 pub fn paint_brand_badge(painter: &Painter, rect: Rect, spec: &ThemeSpec, surface_bg: Color32) {
     match spec.badge {
@@ -2843,6 +3025,70 @@ mod tests {
             let mut total_indices = 0usize;
             for cp in &primitives {
                 if let egui::epaint::Primitive::Mesh(mesh) = &cp.primitive {
+                    total_verts += mesh.vertices.len();
+                    total_indices += mesh.indices.len();
+                }
+            }
+            assert!(total_verts > 0, "ppp={ppp} generated zero vertices");
+            assert!(
+                total_indices > 0 && total_indices.is_multiple_of(3),
+                "ppp={ppp} invalid triangle count"
+            );
+        }
+    }
+
+    #[test]
+    fn theme_mode_sun_and_moon_icons_meet_contrast_and_tessellate_cleanly() {
+        for id in ThemeId::ALL {
+            let spec = id.spec();
+            let idle_col = theme_mode_icon_color(spec.is_dark, false);
+            let hover_col = theme_mode_icon_color(spec.is_dark, true);
+            let idle_ratio = contrast_ratio(idle_col, spec.mode_switch.container_bg);
+            let hover_ratio = contrast_ratio(hover_col, spec.hover_bg);
+            assert!(
+                idle_ratio >= 3.0,
+                "{id:?} theme mode icon idle contrast {idle_ratio:.2} < 3.0"
+            );
+            assert!(
+                hover_ratio >= 3.0,
+                "{id:?} theme mode icon hover contrast {hover_ratio:.2} < 3.0"
+            );
+        }
+
+        for ppp in [1.0_f32, 1.25_f32, 1.5_f32, 2.0_f32] {
+            let ctx = egui::Context::default();
+            let mut raw = egui::RawInput::default();
+            if let Some(vp) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
+                vp.native_pixels_per_point = Some(ppp);
+            }
+            let mut out = ctx.run_pass(raw, |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                for (idx, id) in ThemeId::ALL.iter().enumerate() {
+                    let spec = id.spec();
+                    let x = idx as f32 * 40.0;
+                    paint_theme_mode_icon(
+                        &painter,
+                        Rect::from_min_size(pos2(x, 0.0), vec2(20.0, 20.0)),
+                        spec.is_dark,
+                        false,
+                    );
+                    paint_theme_mode_icon(
+                        &painter,
+                        Rect::from_min_size(pos2(x, 32.0), vec2(14.0, 14.0)),
+                        spec.is_dark,
+                        true,
+                    );
+                }
+            });
+            out.textures_delta.clear();
+            let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
+            let mut total_verts = 0usize;
+            let mut total_indices = 0usize;
+            for cp in &primitives {
+                if let egui::epaint::Primitive::Mesh(mesh) = &cp.primitive {
+                    for v in &mesh.vertices {
+                        assert!(v.pos.x.is_finite() && v.pos.y.is_finite(), "non-finite vertex pos");
+                    }
                     total_verts += mesh.vertices.len();
                     total_indices += mesh.indices.len();
                 }

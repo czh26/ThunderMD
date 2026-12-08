@@ -90,7 +90,7 @@ pub fn paint_backdrop_and_sync_layers(ctx: &egui::Context, settings_open: bool, 
         }
     }
 
-    // 保留顶栏可点击（弹窗未覆盖处），方便用户随时点顶栏 ⚡ 或主题菜单切换 5 套主题；
+    // 保留顶栏可点击（弹窗未覆盖处），方便用户随时点顶栏日/夜按钮或主题菜单切换 5 套主题；
     // 但当下面还有设置弹窗时，整个编辑区与下层弹窗都被遮罩拦截。
     let top_clear = if screen.height() > TOP_BAR_H + 80.0 {
         TOP_BAR_H
