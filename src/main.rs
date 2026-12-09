@@ -20,6 +20,7 @@ mod fonts;
 mod format;
 mod highlight;
 mod html_inline;
+mod image_loaders;
 mod import;
 mod jobs;
 mod keymap;

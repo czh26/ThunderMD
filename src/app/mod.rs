@@ -129,7 +129,7 @@ impl MdApp {
         }
 
         crate::fonts::setup(&cc.egui_ctx);
-        egui_extras::install_image_loaders(&cc.egui_ctx);
+        crate::image_loaders::install(&cc.egui_ctx);
         cc.egui_ctx.options_mut(|o| {
             o.zoom_with_keyboard = false;
             o.quit_shortcuts.clear();
@@ -205,6 +205,9 @@ impl MdApp {
         let shot = shot_path.map(|path| ShotRunner {
             path,
             frames: 0,
+            settled_frames: 0,
+            started: Instant::now(),
+            requested: false,
             commands: test_cmds,
             ran_commands: false,
         });

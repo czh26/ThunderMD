@@ -1630,7 +1630,7 @@ fn build_image_widget(uri: String, avail: f32, width: Option<f32>, height: Optio
     }
 }
 
-fn render_image(ui: &mut egui::Ui, im: ImageRef<'_>, rcx: &mut Rcx) -> Rect {
+fn render_image(ui: &mut egui::Ui, im: ImageRef<'_>, rcx: &mut Rcx, max_w: f32) -> Rect {
     let ImageRef {
         url,
         alt,
@@ -1655,13 +1655,13 @@ fn render_image(ui: &mut egui::Ui, im: ImageRef<'_>, rcx: &mut Rcx) -> Rect {
             .response;
         return resp.rect;
     }
-    let avail = ui.available_width();
-    let mut img = build_image_widget(uri, avail, width, height);
+    let reload_uri = (!local_fallback).then(|| uri.clone());
+    let mut img = build_image_widget(uri, max_w, width, height);
     let can_click_link = link.is_some_and(|t| match t {
         Target::Anchor(_) => true,
         Target::Url(u) => Rcx::is_external_url(u) || rcx.allow_local_open,
     });
-    if can_click_link {
+    if can_click_link || reload_uri.is_some() {
         img = img.sense(Sense::click());
     }
     let resp = ui.add(img);
@@ -1686,6 +1686,15 @@ fn render_image(ui: &mut egui::Ui, im: ImageRef<'_>, rcx: &mut Rcx) -> Rect {
         };
         tip_parts.push(format!("点击跳转：{dst}"));
     }
+    if let Some(uri_to_reload) = reload_uri {
+        resp.context_menu(|ui| {
+            if ui.button("重新加载图片").clicked() {
+                ui.ctx().forget_image(&uri_to_reload);
+                ui.ctx().request_repaint();
+                ui.close();
+            }
+        });
+    }
     if !tip_parts.is_empty() {
         resp.on_hover_text(tip_parts.join("\n"));
     }
@@ -1695,33 +1704,115 @@ fn render_image(ui: &mut egui::Ui, im: ImageRef<'_>, rcx: &mut Rcx) -> Rect {
     r
 }
 
+fn render_image_chunk(ui: &mut egui::Ui, chunk: &Chunk, rcx: &mut Rcx, max_w: f32) -> Rect {
+    let Chunk::Image {
+        url,
+        alt,
+        title,
+        width,
+        height,
+        link,
+    } = chunk
+    else {
+        return Rect::NOTHING;
+    };
+    render_image(
+        ui,
+        ImageRef {
+            url,
+            alt,
+            title: title.as_deref(),
+            width: *width,
+            height: *height,
+            link: link.as_ref(),
+        },
+        rcx,
+        max_w,
+    )
+}
+
+fn estimate_image_row_width(ui: &egui::Ui, run: &[Chunk], max_w: f32, gap_x: f32, rcx: &Rcx) -> Option<f32> {
+    let mut total = 0.0_f32;
+    let avail = vec2(max_w, f32::INFINITY);
+    for (idx, chunk) in run.iter().enumerate() {
+        let Chunk::Image { url, width, height, .. } = chunk else {
+            return None;
+        };
+        let (uri, is_pending, _) = resolve_image_uri(ui.ctx(), url, rcx);
+        if is_pending {
+            return None;
+        }
+        let img = build_image_widget(uri, max_w, *width, *height);
+        let sz = img.load_and_calc_size(ui, avail)?;
+        if idx > 0 {
+            total += gap_x;
+        }
+        total += sz.x;
+    }
+    Some(total)
+}
+
+fn render_image_row(ui: &mut egui::Ui, run: &[Chunk], rcx: &mut Rcx, max_w: f32) -> Rect {
+    let gap = vec2(6.0, 6.0);
+    if matches!(rcx.align, Some(Align::Center | Align::Max))
+        && let Some(total_w) = estimate_image_row_width(ui, run, max_w, gap.x, rcx)
+        && total_w <= max_w
+    {
+        let pad = if rcx.align == Some(Align::Center) {
+            ((max_w - total_w) * 0.5).max(0.0)
+        } else {
+            (max_w - total_w).max(0.0)
+        };
+        return ui
+            .horizontal(|ui| {
+                ui.set_width(max_w);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                if pad > 0.0 {
+                    ui.add_space(pad);
+                }
+                ui.spacing_mut().item_spacing = gap;
+                for chunk in run {
+                    render_image_chunk(ui, chunk, rcx, max_w);
+                }
+            })
+            .response
+            .rect;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.set_width(max_w);
+        ui.spacing_mut().item_spacing = gap;
+        for chunk in run {
+            render_image_chunk(ui, chunk, rcx, max_w);
+        }
+    })
+    .response
+    .rect
+}
+
 fn render_inline(ui: &mut egui::Ui, inl: &Inline, rcx: &mut Rcx) -> Rect {
     let mut rect = Rect::NOTHING;
-    for (i, chunk) in inl.chunks.iter().enumerate() {
+    let max_w = ui.available_width();
+    let mut i = 0;
+    while i < inl.chunks.len() {
         if i > 0 {
             ui.add_space(rcx.th.size * 0.3);
         }
-        let r = match chunk {
+        if matches!(inl.chunks[i], Chunk::Image { .. }) {
+            let start = i;
+            while i < inl.chunks.len() && matches!(inl.chunks[i], Chunk::Image { .. }) {
+                i += 1;
+            }
+            let run = &inl.chunks[start..i];
+            let r = if run.len() == 1 {
+                render_image_chunk(ui, &run[0], rcx, max_w)
+            } else {
+                render_image_row(ui, run, rcx, max_w)
+            };
+            rect = rect.union(r);
+            continue;
+        }
+        let r = match &inl.chunks[i] {
             Chunk::Text(rich) => render_rich(ui, rich, rcx),
-            Chunk::Image {
-                url,
-                alt,
-                title,
-                width,
-                height,
-                link,
-            } => render_image(
-                ui,
-                ImageRef {
-                    url,
-                    alt,
-                    title: title.as_deref(),
-                    width: *width,
-                    height: *height,
-                    link: link.as_ref(),
-                },
-                rcx,
-            ),
             Chunk::Media(card) => {
                 let top = ui.cursor().top();
                 media::render_card_opts(ui, card, rcx.th, rcx.base_dir, rcx.allow_local_open);
@@ -1729,8 +1820,10 @@ fn render_inline(ui: &mut egui::Ui, inl: &Inline, rcx: &mut Rcx) -> Rect {
                 Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom.max(top + 1.0))
             }
             Chunk::DisplayMath(expr) => render_math_block(ui, expr, rcx.th),
+            Chunk::Image { .. } => unreachable!(),
         };
         rect = rect.union(r);
+        i += 1;
     }
     for a in &inl.anchors {
         rcx.check_scroll(ui, a, rect);
@@ -1740,22 +1833,38 @@ fn render_inline(ui: &mut egui::Ui, inl: &Inline, rcx: &mut Rcx) -> Rect {
 
 fn measure_cell_width(ui: &egui::Ui, cell: &Inline, max_cell: f32, rcx: &Rcx) -> f32 {
     let mut w = 0.0_f32;
-    for chunk in &cell.chunks {
-        let cw = match chunk {
-            Chunk::Text(r) => layout_rich(ui, r, max_cell, None).size().x,
-            Chunk::Image { url, width, height, .. } => {
-                let (uri, is_pending, _) = resolve_image_uri(ui.ctx(), url, rcx);
-                if is_pending {
-                    140.0_f32.min(max_cell)
-                } else {
-                    let img = build_image_widget(uri, max_cell, *width, *height);
-                    let avail = vec2(max_cell, f32::INFINITY);
-                    let sz = img
-                        .load_and_calc_size(ui, avail)
-                        .unwrap_or_else(|| img.calc_size(avail, None));
-                    sz.x
+    let mut i = 0;
+    while i < cell.chunks.len() {
+        if matches!(cell.chunks[i], Chunk::Image { .. }) {
+            let start = i;
+            while i < cell.chunks.len() && matches!(cell.chunks[i], Chunk::Image { .. }) {
+                i += 1;
+            }
+            let mut row_w = 0.0_f32;
+            for (k, chunk) in cell.chunks[start..i].iter().enumerate() {
+                if let Chunk::Image { url, width, height, .. } = chunk {
+                    let (uri, is_pending, _) = resolve_image_uri(ui.ctx(), url, rcx);
+                    let iw = if is_pending {
+                        140.0_f32.min(max_cell)
+                    } else {
+                        let img = build_image_widget(uri, max_cell, *width, *height);
+                        let avail = vec2(max_cell, f32::INFINITY);
+                        let sz = img
+                            .load_and_calc_size(ui, avail)
+                            .unwrap_or_else(|| img.calc_size(avail, None));
+                        sz.x
+                    };
+                    if k > 0 {
+                        row_w += 6.0;
+                    }
+                    row_w += iw;
                 }
             }
+            w = w.max(row_w.min(max_cell));
+            continue;
+        }
+        let cw = match &cell.chunks[i] {
+            Chunk::Text(r) => layout_rich(ui, r, max_cell, None).size().x,
             Chunk::Media(_) => max_cell.min(260.0),
             Chunk::DisplayMath(expr) => {
                 let mut job = egui::text::LayoutJob::simple(
@@ -1769,42 +1878,37 @@ fn measure_cell_width(ui: &egui::Ui, cell: &Inline, max_cell: f32, rcx: &Rcx) ->
                 }
                 ui.fonts_mut(|f| f.layout_job(job)).size().x + 32.0
             }
+            Chunk::Image { .. } => unreachable!(),
         };
         w = w.max(cw.min(max_cell));
+        i += 1;
     }
     w
 }
 
 fn render_table_cell(ui: &mut egui::Ui, cell: &Inline, col_w: f32, rcx: &mut Rcx) {
-    for (ci, chunk) in cell.chunks.iter().enumerate() {
+    let mut ci = 0;
+    while ci < cell.chunks.len() {
         if ci > 0 {
             ui.add_space(rcx.th.size * 0.3);
         }
-        match chunk {
+        if matches!(cell.chunks[ci], Chunk::Image { .. }) {
+            let start = ci;
+            while ci < cell.chunks.len() && matches!(cell.chunks[ci], Chunk::Image { .. }) {
+                ci += 1;
+            }
+            let run = &cell.chunks[start..ci];
+            if run.len() == 1 {
+                render_image_chunk(ui, &run[0], rcx, col_w);
+            } else {
+                render_image_row(ui, run, rcx, col_w);
+            }
+            continue;
+        }
+        match &cell.chunks[ci] {
             Chunk::Text(rich) => {
                 let g = layout_rich(ui, rich, col_w, None);
                 show_galley(ui, g, rich, rcx);
-            }
-            Chunk::Image {
-                url,
-                alt,
-                title,
-                width,
-                height,
-                link,
-            } => {
-                render_image(
-                    ui,
-                    ImageRef {
-                        url,
-                        alt,
-                        title: title.as_deref(),
-                        width: *width,
-                        height: *height,
-                        link: link.as_ref(),
-                    },
-                    rcx,
-                );
             }
             Chunk::Media(card) => {
                 media::render_card_opts(ui, card, rcx.th, rcx.base_dir, rcx.allow_local_open);
@@ -1812,7 +1916,9 @@ fn render_table_cell(ui: &mut egui::Ui, cell: &Inline, col_w: f32, rcx: &mut Rcx
             Chunk::DisplayMath(expr) => {
                 render_math_block(ui, expr, rcx.th);
             }
+            Chunk::Image { .. } => unreachable!(),
         }
+        ci += 1;
     }
 }
 
@@ -2310,7 +2416,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::fonts::setup(&ctx);
         crate::theme::apply(&ctx, ThemeId::ZenHorizon);
-        egui_extras::install_image_loaders(&ctx);
+        crate::image_loaders::install(&ctx);
 
         let md = "![截图](assets/shot.png)\n";
         let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
@@ -2470,7 +2576,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::fonts::setup(&ctx);
         crate::theme::apply(&ctx, ThemeId::ZenHorizon);
-        egui_extras::install_image_loaders(&ctx);
+        crate::image_loaders::install(&ctx);
         crate::manual::ensure_demo_images(&ctx);
 
         let md = "\
@@ -2883,6 +2989,101 @@ TABLE_AFTER_PARAGRAPH
         assert!(
             !t3.iter().any(|(_, txt)| txt.contains("Start --> Middle")),
             "inserting a paragraph above should not reset Mermaid collapsed state"
+        );
+    }
+
+    #[test]
+    fn consecutive_inline_badge_images_render_horizontally_on_same_row() {
+        let ctx = egui::Context::default();
+        crate::fonts::setup(&ctx);
+        crate::theme::apply(&ctx, ThemeId::ZenHorizon);
+        crate::image_loaders::install(&ctx);
+
+        let svg_a = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><rect width="80" height="20" fill="#0078D6"/></svg>"##;
+        let svg_b = br##"<svg xmlns="http://www.w3.org/2000/svg" width="70" height="20"><rect width="70" height="20" fill="#FFC131"/></svg>"##;
+        let svg_c = br##"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="20"><rect width="90" height="20" fill="#2EA44F"/></svg>"##;
+        ctx.include_bytes("bytes://test/badge_a", svg_a.as_slice());
+        ctx.include_bytes("bytes://test/badge_b", svg_b.as_slice());
+        ctx.include_bytes("bytes://test/badge_c", svg_c.as_slice());
+
+        let md = "\
+[![A](bytes://test/badge_a)](https://example.com/a)
+[![B](bytes://test/badge_b)](https://example.com/b)
+[![C](bytes://test/badge_c)](https://example.com/c)
+
+FOLLOW_UP_PARAGRAPH
+";
+        let th = Theme::from_theme(ThemeId::ZenHorizon, 16.0, 1.6, 0.75);
+        let opts = ParseOptions {
+            sup_sub: false,
+            front_matter: false,
+            math: true,
+        };
+        let doc = markdown::parse(md, &th, &opts);
+        assert_eq!(doc.blocks.len(), 2);
+
+        let mut preview = PreviewState::default();
+        let preview_opts = PreviewOptions {
+            base_dir: None,
+            code_line_numbers: true,
+            max_content_width: 0.0,
+            allow_local_open: true,
+            pending_images: None,
+            highlight_block: None,
+        };
+
+        let run_frame = |preview: &mut PreviewState, width: f32| -> Vec<Rect> {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0))),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = preview.ui(ui, 321, &doc, &th, 1, preview_opts);
+                });
+            });
+            out.textures_delta.clear();
+            let mut rects = Vec::new();
+            let mut texts = Vec::new();
+            for cs in &out.shapes {
+                collect_clipped_rects_and_texts(&cs.shape, cs.clip_rect, &mut rects, &mut texts);
+            }
+            rects
+                .into_iter()
+                .filter_map(|(_, r)| (r.fill_texture_id() != egui::TextureId::default()).then_some(r.rect))
+                .collect()
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut img_rects = Vec::new();
+        while Instant::now() < deadline {
+            img_rects = run_frame(&mut preview, 520.0);
+            if img_rects.len() == 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(img_rects.len(), 3, "expected all 3 extensionless SVG badges to render");
+
+        // 宽视口（520px）下 3 个徽章应横向并排在同一行，而不是纵向堆叠成 3 行
+        img_rects.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        assert!(
+            (img_rects[0].top() - img_rects[1].top()).abs() < 1.0
+                && (img_rects[1].top() - img_rects[2].top()).abs() < 1.0,
+            "badges should share the same row: {img_rects:?}"
+        );
+        assert!(img_rects[1].left() > img_rects[0].right());
+        assert!(img_rects[2].left() > img_rects[1].right());
+
+        // 窄视口（200px）下 3 个徽章总宽超限，应自动折行
+        let narrow_rects = run_frame(&mut preview, 200.0);
+        assert_eq!(narrow_rects.len(), 3);
+        let min_top = narrow_rects.iter().map(|r| r.top()).fold(f32::INFINITY, f32::min);
+        let max_top = narrow_rects.iter().map(|r| r.top()).fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_top - min_top >= 20.0,
+            "badges should wrap onto a second line in narrow viewport: {narrow_rects:?}"
         );
     }
 }

@@ -12,6 +12,9 @@ use std::time::Instant;
 pub(super) struct ShotRunner {
     pub(super) path: PathBuf,
     pub(super) frames: u32,
+    pub(super) settled_frames: u32,
+    pub(super) started: Instant,
+    pub(super) requested: bool,
     pub(super) commands: Vec<String>,
     pub(super) ran_commands: bool,
 }
@@ -92,16 +95,25 @@ impl MdApp {
         } else {
             None
         };
-        if frames == 20 {
-            let (path, ctx2) = (shot.path.clone(), ctx.clone());
-            ctx.request_screenshot(move |img| {
-                let [w, h] = img.size;
-                let _ = image::save_buffer(&path, img.as_raw(), w as u32, h as u32, image::ColorType::Rgba8);
-                ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
-            });
-        }
-        if frames < 20 {
-            ctx.request_repaint();
+        if !shot.requested {
+            let pending_imgs = ctx.has_pending_images();
+            let timed_out = shot.started.elapsed() >= std::time::Duration::from_secs(6);
+            if frames >= 20 && (!pending_imgs || timed_out) {
+                shot.settled_frames += 1;
+            } else {
+                shot.settled_frames = 0;
+            }
+            if shot.settled_frames >= 2 || (frames >= 20 && timed_out) {
+                shot.requested = true;
+                let (path, ctx2) = (shot.path.clone(), ctx.clone());
+                ctx.request_screenshot(move |img| {
+                    let [w, h] = img.size;
+                    let _ = image::save_buffer(&path, img.as_raw(), w as u32, h as u32, image::ColorType::Rgba8);
+                    ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+                });
+            } else {
+                ctx.request_repaint();
+            }
         }
         if let Some(cmds) = commands {
             for id in cmds {
